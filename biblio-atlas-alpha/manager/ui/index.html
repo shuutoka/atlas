@@ -3,60 +3,128 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Biblio-Atlas Manager</title>
+    <title>Biblio-Atlas Manager 2</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header>
-      <b>Biblio-Atlas <small>Manager</small></b>
+      <strong>Biblio-Atlas <small>Manager 2 · Alpha</small></strong>
       <nav>
-        <button id="import">Importer des données</button
-        ><input
-          hidden
-          type="file"
-          accept=".kml,.geojson,.json,.csv"
-          id="file"
-        /><button id="reports">Rapports</button
-        ><button id="export">Exporter le site</button>
+        <button id="undo" title="Ctrl+Z">Annuler</button
+        ><button id="redo" title="Ctrl+Maj+Z">Rétablir</button>
+        <button id="import">Importer</button
+        ><button id="export">Exporter le site</button
+        ><button id="backup">Sauvegarder</button
+        ><button id="backups">Restaurer</button>
+        <button id="theme" title="Changer le thème">◐</button
+        ><button id="toggleLeft">Dossiers</button
+        ><button id="toggleRight">Éditeur</button>
       </nav>
     </header>
-    <main>
-      <aside>
-        <h1>Volcans du monde</h1>
+    <main id="workspace">
+      <aside id="navigation">
+        <div class="navTitle">
+          Collection <button id="newFolder" title="Créer un dossier">＋</button>
+        </div>
         <input
-          id="search"
+          id="folderSearch"
           type="search"
-          placeholder="Rechercher un nom, un lieu, un ID…"
+          placeholder="Rechercher un dossier…"
+          aria-label="Rechercher un dossier"
         />
-        <div class="filters">
-          <select id="filter">
-            <option value="">Toutes les fiches</option>
-            <option>Publiées</option>
-            <option>Brouillons</option>
-            <option>À vérifier</option>
-            <option>À compléter</option>
-            <option>Sans nom</option></select
-          ><button id="new">＋ Créer</button>
-        </div>
-        <div class="filters">
-          <label><input id="all" type="checkbox" /> Tout sélectionner</label
-          ><button id="bulk">Édition en lot</button>
-        </div>
-        <p id="count"></p>
-        <div id="list"></div>
+        <div id="roots"></div>
+        <div id="tree"></div>
+        <div class="navTitle">Gestionnaires</div>
+        <div id="managers"></div>
+        <footer>
+          <button id="checks">Vérification</button
+          ><button id="history">Historique</button
+          ><button id="trash">Corbeille</button>
+        </footer>
       </aside>
+      <div
+        class="splitter"
+        id="splitLeft"
+        role="separator"
+        aria-label="Largeur de l’arborescence"
+        tabindex="0"
+      ></div>
+      <section id="collection">
+        <div class="tools">
+          <input
+            id="search"
+            type="search"
+            placeholder="Rechercher nom, alias, localité, description, tag, ID…"
+            aria-label="Rechercher les fiches"
+          />
+        </div>
+        <div class="tools">
+          <select id="scope" aria-label="Portée de recherche">
+            <option value="folder">Dossier sélectionné</option>
+            <option value="global">Tout le projet</option></select
+          ><label
+            ><input id="recursive" type="checkbox" checked />
+            Sous-dossiers</label
+          ><select id="filter" aria-label="Filtre">
+            <option value="">Toutes les fiches</option>
+          </select>
+        </div>
+        <div class="tools">
+          <button id="new">＋ Fiche</button
+          ><button id="bulk">Modifier le lot</button
+          ><button id="move">Déplacer</button
+          ><button id="delete">Corbeille</button
+          ><button id="selectionExport">Export sélection</button
+          ><button id="replace">Remplacer</button>
+        </div>
+        <div class="tools">
+          <strong id="folderTitle">Projet</strong
+          ><span id="selectedCount"></span><button id="view">Liste</button
+          ><button id="columns">Colonnes</button>
+        </div>
+        <div id="tableScroll" tabindex="0" aria-label="Tableau des fiches">
+          <table id="table">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="tools pagination">
+          <button id="previous">←</button><span id="count"></span
+          ><button id="next">→</button
+          ><button id="all">Tout sélectionner</button
+          ><button id="none">Désélectionner</button>
+        </div>
+      </section>
+      <div
+        class="splitter"
+        id="splitRight"
+        role="separator"
+        aria-label="Largeur de l’éditeur"
+        tabindex="0"
+      ></div>
       <article id="editor">
-        <h2>Ouvrez une fiche</h2>
+        <h2>Choisissez une fiche</h2>
         <p>
-          Choisissez un repère dans la collection ou créez un nouvel élément.
+          Ctrl et Maj permettent une sélection multiple. Le clic droit donne
+          accès aux actions.
         </p>
       </article>
     </main>
     <dialog id="dialog">
-      <button id="close">Fermer</button>
+      <div class="dialogHead">
+        <h2 id="dialogTitle"></h2>
+        <button id="close">Fermer</button>
+      </div>
       <section id="dialogBody"></section>
     </dialog>
-    <div role="status" id="notice"></div>
+    <div id="context" role="menu" hidden></div>
+    <output id="notice" role="status"></output>
+    <input
+      hidden
+      type="file"
+      accept=".kml,.geojson,.json,.csv"
+      id="importFile"
+    />
     <script type="module" src="app.js"></script>
   </body>
 </html>

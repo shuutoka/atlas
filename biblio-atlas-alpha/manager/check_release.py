@@ -56,7 +56,7 @@ def run():
                 parent=parent,
                 data={"name": "Crater", "lat": 45.01, "lon": 2, "published": True},
             )
-            copy = op("duplicate", id=parent)
+            copy = op("duplicate", id=parent)[0]
             assert not get(db, copy)["published"]
             op(
                 "bulk",
@@ -96,7 +96,9 @@ def run():
             else:
                 raise AssertionError("Écriture concurrente acceptée")
             atl = Path(op("export")) / "volcans"
-            out = json.loads((atl / "fiches" / (parent + ".json")).read_text(encoding="utf-8"))
+            out = json.loads(
+                (atl / "fiches" / (parent + ".json")).read_text(encoding="utf-8")
+            )
             assert (
                 out["children"][0]["id"] == child
                 and "notes" not in out
@@ -107,14 +109,10 @@ def run():
             assert not (
                 Path(op("export")) / "volcans/fiches" / (child + ".json")
             ).exists()
-            try:
-                op("delete", id=parent)
-            except ValueError:
-                pass
-            else:
-                raise AssertionError("Parent supprimé avec des enfants")
-            op("delete", id=child)
             op("delete", id=parent)
+            assert op("query", trash=True)["total"] == 2
+            op("restore", ids=[parent])
+            assert op("query", trash=True)["total"] == 0
             assert list((Path(tmp) / "sauvegardes").glob("*.sqlite"))
             print(
                 "OK · 699 coordonnées et noms · intégrité SQLite · export complet · médias · liens parent-enfant · conflits et annulation de lot"

@@ -75,7 +75,11 @@ def connect():
     c = sqlite3.connect(db, timeout=30)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys=ON")
-    c.executescript((HERE / "schema.sql").read_text(encoding="utf8"))
+    if c.execute("PRAGMA user_version").fetchone()[0] < 1:
+        c.executescript((HERE / "schema.sql").read_text(encoding="utf8"))
+    from workspace import migrate
+
+    migrate(c)
     return c
 
 
@@ -466,7 +470,12 @@ def export(c):
     data = stage / "data"
     atlas = data / "volcans"
     try:
-        rows = [record(r) for r in c.execute("SELECT * FROM element ORDER BY id")]
+        rows = [
+            record(r)
+            for r in c.execute(
+                "SELECT * FROM element WHERE deleted IS NULL ORDER BY id"
+            )
+        ]
         parents = {r["id"] for r in rows if r["published"] and not r["parent_id"]}
         rows = [
             r

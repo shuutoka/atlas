@@ -1,4 +1,4 @@
-import argparse, base64, contextlib, hashlib, http.server, json, secrets, sys, threading, webbrowser
+import re, argparse, base64, contextlib, hashlib, http.server, json, secrets, sys, threading, webbrowser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -22,7 +22,7 @@ from atlas import (
 )
 
 
-def dispatch(c, a):
+def legacy_dispatch(c, a):
     cmd = a["cmd"]
     if cmd == "list":
         return [
@@ -110,9 +110,36 @@ def dispatch(c, a):
     raise ValueError("Commande inconnue.")
 
 
+def dispatch(c, a):
+    from workspace import dispatch as workspace_dispatch
+
+    return workspace_dispatch(c, a, legacy_dispatch)
+
+
 class Local(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=str(HERE / "ui"), **kwargs)
+
+    def do_GET(self):
+        if self.path.startswith("/media/"):
+            if self.headers.get("Host") != self.server.host or not re.fullmatch(
+                r"/media/[a-f0-9]{64}\.(png|jpe?g|gif|webp)", self.path
+            ):
+                self.send_error(404)
+                return
+            path = ROOT / self.path.lstrip("/")
+            if not path.is_file():
+                self.send_error(404)
+                return
+            raw = path.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", self.guess_type(str(path)))
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(raw)
+            return
+        super().do_GET()
 
     def log_message(self, *args):
         pass

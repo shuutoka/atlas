@@ -1,3 +1,9 @@
+# Architecture du Manager 2
+
+La migration SQLite et les nouvelles commandes sont décrites dans **MANAGER-2.md**. Le schéma actif est désormais la version 2 (`manager/workspace.sql`), appliquée automatiquement sur la base V1. Le tableau est paginé côté SQLite et utilise une recherche FTS5 ; il ne charge plus toutes les fiches en mémoire. L’interface du site et son format public restent inchangés.
+
+Les sections suivantes conservent la documentation historique V1 pour les conventions du modèle, les sources et la reconstruction de la fenêtre Windows. Les comportements de gestion remplacés par le Manager 2 sont décrits dans le nouveau guide.
+
 # Architecture et format des données V1
 
 La couche cartographique de l’Alpha 1.1 est décrite dans **ALPHA-RENDUS.md**. Les sections de ce document qui concernent uniquement le globe Cesium et ses anciens tests documentent la V1.0.

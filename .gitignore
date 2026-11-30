@@ -1,0 +1,4 @@
+**/__pycache__/
+**/*.pyc
+biblio-atlas-alpha/node_modules/
+biblio-atlas-alpha/dist/
