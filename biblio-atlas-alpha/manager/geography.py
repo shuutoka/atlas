@@ -322,10 +322,11 @@ def public_paths(c, rows):
     for r in rows:
         folder = r.get("folder_id")
         if folder not in cache:
-            cache[folder] = [
-                {k: v for k, v in x.items() if k in ("id", "kind", "name")}
-                for x in path_for(c, folder)
-            ]
-        if cache[folder]:
-            result[r["id"]] = cache[folder]
+            cache[folder] = [dict(x) for x in c.execute("""
+                WITH RECURSIVE tree(id,parent,name,depth) AS (
+                    SELECT id,parent,name,0 FROM folder WHERE id=? UNION ALL
+                    SELECT f.id,f.parent,f.name,t.depth+1 FROM folder f JOIN tree t ON t.parent=f.id)
+                SELECT tree.id,tree.name,coalesce(b.kind,'free') kind FROM tree
+                LEFT JOIN folder_geo b ON b.id=tree.id ORDER BY depth DESC""",(folder,))]
+        result[r["id"]] = cache[folder]
     return result

@@ -454,7 +454,9 @@ export class RenderLab {
       this.appliedTerrain == null
         ? "Connexion au relief…"
         : terrain[this.appliedTerrain].label,
-      this.image.label,
+      this.image.label+" · plafond configuré z"+this.image.max,
+      ...(a.v?["Échelle canvas "+a.v.resolutionScale.toFixed(2)+" · altitude caméra "+Math.round(a.v.camera.positionCartographic.height)+" m",
+        "À l’écran : "+(a.pickable||[]).filter(p=>!p.item.count).length+" repères · "+(a.pickable||[]).filter(p=>p.item.count).length+" clusters · erreurs imagerie "+a.imageErrors]:[]),
       "Images rendues/s : " + fps + " · init. " + this.firstMs + " ms",
       ...(a.mode
         ? [

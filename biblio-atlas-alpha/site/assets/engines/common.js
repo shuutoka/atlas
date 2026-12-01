@@ -92,6 +92,11 @@ export const imagery = {
       "EOxCloudless – EOX IT Services GmbH · Copernicus Sentinel 2023 modifié",
     link: "https://cloudless.eox.at/",
   },
+  ign: {
+    label:"Photo aérienne · IGN (France)",
+    url:"https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&FORMAT=image/jpeg&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+    max:19,credit:"IGN · Géoplateforme · BD ORTHO",link:"https://geoservices.ign.fr/bdortho"
+  },
   physical: {
     label: "Fond physique · local",
     url: new URL("assets/physical/", document.baseURI).href + "{z}/{x}/{y}.jpg",

@@ -39,14 +39,11 @@ export class CesiumEngine extends MapEngine {
     const scene = this.v.scene;
     this.pins = new Map();
     this.visiblePins = [];
-    this.scaledEye = new C.Cartesian3();
-    scene.preRender.addEventListener(() => this.updateHorizon());
-    this.billboards = scene.primitives.add(
-      new C.BillboardCollection({
-        scene,
-        threePointDepthTestDistance: 100000,
-      }),
-    );
+    this.overlay=document.createElement("div");
+    this.overlay.style.cssText="position:absolute;inset:0;pointer-events:none;overflow:hidden";
+    this.v.container.append(this.overlay);
+    this.imageErrors=0;
+    scene.postRender.addEventListener(()=>this.projectPins());
     this.pendingTiles = 0;
     scene.globe.tileLoadProgressEvent.addEventListener((count) => {
       this.pendingTiles = count;
@@ -59,7 +56,8 @@ export class CesiumEngine extends MapEngine {
       this.events.cameraChanged?.();
     });
     this.v.screenSpaceEventHandler.setInputAction((e) => {
-      const item = this.v.scene.pick(e.position, 17, 17)?.id?.atlasItem;
+      const item=this.pickable?.findLast(b=>e.position.x>=b.x-b.size/2 && e.position.x<=b.x+b.size/2 &&
+        e.position.y>=b.y-b.size && e.position.y<=b.y)?.item;
       if (item) this.events.pick(item);
     }, C.ScreenSpaceEventType.LEFT_CLICK);
     this.setQuality(s.quality);
@@ -84,14 +82,13 @@ export class CesiumEngine extends MapEngine {
     const C = this.C,
       l = this.v.imageryLayers;
     l.removeAll();
+    this.imageErrors = 0;
     const provider = new C.UrlTemplateImageryProvider({
       url: p.url,
       maximumLevel: p.max,
       credit: new C.Credit(p.credit),
     });
-    provider.errorEvent.addEventListener(() =>
-      this.events.tileError("imagerie"),
-    );
+    provider.errorEvent.addEventListener(() => {this.imageErrors++;this.events.tileError("imagerie")});
     l.addImageryProvider(provider);
     this.v.scene.requestRender();
   }
@@ -155,7 +152,8 @@ export class CesiumEngine extends MapEngine {
   setCamera(s) {
     const C = this.C,
       c = this.v.camera,
-      t = C.Cartesian3.fromDegrees(s.lon, s.lat, s.elevation || 0);
+      surface = this.v.scene.globe.getHeight(C.Cartographic.fromDegrees(s.lon, s.lat)),
+      t = C.Cartesian3.fromDegrees(s.lon, s.lat, surface ?? s.elevation ?? 0);
     if (this.mode === "Transition") {
       this.afterMorph = { ...s };
       return;
@@ -279,86 +277,53 @@ export class CesiumEngine extends MapEngine {
     }
     return this.v.scene.globe.getHeight(pos) || 0;
   }
-  // A large billboard can project beyond the limb even when its base is behind Earth.
-  // Test the line of sight to the anchor in ellipsoid-scaled coordinates.
-  updateHorizon() {
-    const C = this.C,
-      scene = this.v.scene,
-      earth = scene.globe.ellipsoid;
-    if (this.mode !== "3D") {
-      for (const b of this.visiblePins) b.show = true;
-      return;
-    }
-    const eye = earth.transformPositionToScaledSpace(
-      this.v.camera.positionWC,
-      this.scaledEye,
-    );
-    const eyeSquared = C.Cartesian3.magnitudeSquared(eye);
-    if (eyeSquared <= 1) {
-      for (const b of this.visiblePins) b.show = true;
-      return;
-    }
-    const horizon = Math.sqrt(eyeSquared - 1);
-    for (const b of this.visiblePins) {
-      const dot = C.Cartesian3.dot(b.id.normal, eye);
-      if (dot >= 1) b.show = true;
-      else if (dot < 1 - horizon * 0.06)
-        b.show = false; // Beyond even a 10 km summit.
-      else {
-        const height = Math.max(0, scene.globe.getHeight(b.id.geo) || 0);
-        const radius = 1 + height / earth.minimumRadius;
-        b.show = dot * radius >= 1 - horizon * Math.sqrt(radius * radius - 1);
+  // Occlude the geographic anchor as a unit. The sprite and count share one hit box.
+  projectPins(){
+    const C=this.C,scene=this.v.scene, camera=this.v.camera;
+    this.pickable=[];
+    for(const pin of this.visiblePins){
+      const geo=pin.geo;
+      geo.height=scene.globe.getHeight(geo)??0;
+      const pos=scene.globe.ellipsoid.cartographicToCartesian(geo);
+      const screen=scene.cartesianToCanvasCoordinates(pos);
+      let visible=screen && screen.x>=-pin.size && screen.y>=0 &&
+        screen.x<this.canvas.clientWidth+pin.size && screen.y<this.canvas.clientHeight+pin.size;
+      if(visible && this.mode==="3D"){
+        const ray=camera.getPickRay(screen);
+        const delta=C.Cartesian3.subtract(pos,camera.positionWC,new C.Cartesian3());
+        const range=C.Cartesian3.dot(delta,ray.direction);
+        const earth=C.IntersectionTests.rayEllipsoid(ray,scene.globe.ellipsoid);
+        const tolerance=Math.max(2,range*0.000002);
+        visible=range>0 && !(geo.height>=0 && earth && earth.start>0 && earth.start<range-tolerance);
+        if(visible){
+          const hit=scene.globe.pick(ray,scene);
+          visible=!hit || C.Cartesian3.distance(hit,camera.positionWC)>=range-tolerance;
+        }
+      }
+      pin.img.hidden=!visible;
+      if(visible){
+        pin.x=screen.x;pin.y=screen.y;
+        pin.img.style.transform="translate("+Math.round(pin.x-pin.size/2)+"px,"+Math.round(pin.y-pin.size)+"px)";
+        this.pickable.push(pin);
       }
     }
   }
-  renderMarkers(items) {
-    const C = this.C;
-    const active = new Set();
-    this.visiblePins.length = 0;
-    for (const item of items) {
-      active.add(item.key);
-      let b = this.pins.get(item.key);
-      const moved =
-        !b ||
-        b.id.atlasItem.lon !== item.lon ||
-        b.id.atlasItem.lat !== item.lat;
-      if (!b) {
-        const size = item.count ? 40 : 26;
-        b = this.billboards.add({
-          position: C.Cartesian3.fromDegrees(item.lon, item.lat),
-          heightReference: C.HeightReference.CLAMP_TO_GROUND,
-          verticalOrigin: C.VerticalOrigin.BOTTOM,
-          pixelOffset: new C.Cartesian2(0, -2),
-          disableDepthTestDistance: 0,
-          width: size,
-          height: size,
-          image: sprite(item),
-          id: { atlasItem: item },
-        });
-        this.pins.set(item.key, b);
-      } else {
-        const old = b.id.atlasItem;
-        if (old.lon !== item.lon || old.lat !== item.lat)
-          b.position = C.Cartesian3.fromDegrees(item.lon, item.lat);
-        if (old.icon !== item.icon || old.count !== item.count)
-          b.image = sprite(item);
-        b.id.atlasItem = item;
-        b.show = true;
+  renderMarkers(items){
+    const keep=new Set();
+    this.visiblePins=items.map(item=>{
+      keep.add(item.key);
+      let pin=this.pins.get(item.key);
+      if(!pin){
+        const img=document.createElement("img");img.hidden=true;img.alt="";
+        img.style.cssText="position:absolute;left:0;top:0;pointer-events:none";
+        this.overlay.append(img);pin={img};this.pins.set(item.key,pin);
       }
-      if (moved) {
-        const earth = this.v.scene.globe.ellipsoid;
-        b.id.normal = earth.transformPositionToScaledSpace(b.position);
-        b.id.geo = C.Cartographic.fromDegrees(item.lon, item.lat);
-      }
-      this.visiblePins.push(b);
-    }
-    for (const [key, b] of this.pins) {
-      if (active.has(key)) continue;
-      if (b.id.atlasItem.count || b.id.atlasItem.secondary) {
-        this.billboards.remove(b);
-        this.pins.delete(key);
-      } else b.show = false;
-    }
+      if(pin.item?.icon!==item.icon || pin.item?.count!==item.count || !pin.item)pin.img.src=sprite(item);
+      pin.item=item;pin.geo=this.C.Cartographic.fromDegrees(item.lon,item.lat);
+      pin.size=pin.img.width=pin.img.height=item.count?40:26;
+      return pin;
+    });
+    for(const [key,pin] of this.pins)if(!keep.has(key)){pin.img.remove();this.pins.delete(key)}
     this.v.scene.requestRender();
   }
   resize() {
@@ -366,6 +331,7 @@ export class CesiumEngine extends MapEngine {
     this.v.scene.requestRender();
   }
   destroy() {
+    this.overlay?.remove();
     super.destroy();
     this.endTransition?.();
     if (this.v && !this.v.isDestroyed()) this.v.destroy();

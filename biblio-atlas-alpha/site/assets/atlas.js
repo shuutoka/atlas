@@ -10,6 +10,7 @@ const $ = (s) => document.querySelector(s),
   };
 const cfg = window.ATLAS_SETTINGS,
   slug = new URLSearchParams(location.search).get("atlas") || "volcans";
+let geography = {};
 let schema,
   project,
   base,
@@ -115,22 +116,22 @@ function renderList() {
   $("#total").textContent = matches.length + " éléments principaux";
   const groups = new Map();
   for (const r of matches.slice(0, visibleLimit)) {
-    const levels = [
+    const levels = geography[r.id] ?? [
       r.continent || "Continent à préciser",
       r.country || "Pays à préciser",
       r.region,
       r.subregion,
-    ].filter(Boolean);
+    ].filter(Boolean).map(name=>({name,id:name}));
     let owner = host;
     const path = [];
     for (const part of levels) {
-      path.push(part);
+      path.push(part.id);
       const key = JSON.stringify(path);
       if (!groups.has(key)) {
         const group = el("details");
         group.open =
           Boolean($("#q").value) || matches.length <= 30 || levels.length === 1;
-        group.append(el("summary", part));
+        group.append(el("summary", part.name));
         owner.append(group);
         groups.set(key, group);
       }
@@ -437,6 +438,8 @@ try {
   base = "data/" + encodeURIComponent(slug);
   $("#title").textContent = project.name;
   rows = await json(base + "/index.json");
+  const paths=await fetch(base+"/geography.json");
+  if(paths.ok)geography=await paths.json();
   rows.sort(
     (a, b) =>
       [a.continent, a.country, a.region, a.subregion]
@@ -451,6 +454,7 @@ try {
     r.search = norm(
       [
         r.id,
+        ...(geography[r.id]||[]).map(x=>x.name),
         r.name,
         r.country,
         r.region,
