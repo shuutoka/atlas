@@ -1,3 +1,5 @@
+> Document historique de l’Alpha 1. Pour la livraison actuelle, ouvrir **MANAGER-2-ALPHA-2.md**.
+
 # Validation du Manager 2.0.0-alpha.1
 
 Tests du 30 novembre 2026, exécutés dans des dossiers temporaires. Aucun accès à votre base personnelle sur votre PC.

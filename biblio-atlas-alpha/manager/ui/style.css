@@ -476,3 +476,142 @@ kbd {
 a {
   color: var(--accent);
 }
+:root {
+  --left: 280px;
+  --right: 420px;
+}
+#navigation {
+  padding: 10px 8px;
+}
+.navTitle {
+  font-size: 15px;
+}
+.treeRow {
+  min-height: 30px;
+}
+.folderIcon {
+  color: var(--accent);
+  font-size: 17px;
+}
+.treeLeaves button {
+  display: block;
+  border: none;
+  background: transparent;
+  text-align: left;
+  width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 5px 8px;
+  color: var(--muted);
+}
+.treeLeaves button:hover {
+  background: var(--selected);
+}
+#statusbar {
+  height: 30px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 10px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+}
+#statusbar #notice {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  height: auto;
+  padding: 0;
+  background: transparent;
+}
+#localState {
+  color: var(--muted);
+}
+#siteState {
+  border: 0;
+  color: var(--accent);
+  font-size: 12px;
+}
+#siteState.error,
+.formFeedback {
+  color: #ad581d;
+}
+#workspace {
+  height: calc(100vh - 81px);
+}
+body:not(.tableMode)
+  :is(
+    #bulk,
+    #move,
+    #delete,
+    #selectionExport,
+    #replace,
+    #columns,
+    #all,
+    #none
+  ) {
+  display: none;
+}
+body:not(.tableMode) #table th:first-child,
+body:not(.tableMode) #table td:first-child {
+  display: none;
+}
+#table tbody tr.selected {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.toolGroup {
+  margin: 8px 0 16px;
+}
+.toolGroup h3 {
+  margin: 4px 0;
+  font-size: 13px;
+}
+.toolGroup button,
+details button {
+  margin: 3px;
+}
+.settingsFields fieldset,
+.settingsFields details {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+.settingsFields legend {
+  font-weight: bold;
+}
+.settingsFields label {
+  margin: 6px 0;
+}
+.settingsFields label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.settingsFields input[type="checkbox"] {
+  width: auto;
+}
+.pathRow {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: end;
+  gap: 6px;
+}
+.pathRow button {
+  margin-bottom: 6px;
+}
+.formFeedback {
+  display: block;
+  margin: 6px 0;
+}
+.breadcrumb {
+  color: var(--accent);
+  font-size: 13px;
+}
+.fields details select {
+  width: 100%;
+}
+#dialogBody summary {
+  font-weight: 600;
+  cursor: pointer;
+}

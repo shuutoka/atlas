@@ -9,22 +9,18 @@
   <body>
     <header>
       <strong>Biblio-Atlas <small>Manager 2 · Alpha</small></strong>
-      <nav>
+      <nav aria-label="Commandes du projet">
+        <button id="saveMain" class="primary">Enregistrer</button>
         <button id="undo" title="Ctrl+Z">Annuler</button
         ><button id="redo" title="Ctrl+Maj+Z">Rétablir</button>
-        <button id="import">Importer</button
-        ><button id="export">Exporter le site</button
-        ><button id="backup">Sauvegarder</button
-        ><button id="backups">Restaurer</button>
-        <button id="theme" title="Changer le thème">◐</button
-        ><button id="toggleLeft">Dossiers</button
-        ><button id="toggleRight">Éditeur</button>
+        <button id="tools">Outils</button
+        ><button id="settings">Paramètres</button>
       </nav>
     </header>
     <main id="workspace">
       <aside id="navigation">
         <div class="navTitle">
-          Collection <button id="newFolder" title="Créer un dossier">＋</button>
+          Lieux <button id="newFolder" title="Créer un dossier">＋</button>
         </div>
         <input
           id="folderSearch"
@@ -34,13 +30,7 @@
         />
         <div id="roots"></div>
         <div id="tree"></div>
-        <div class="navTitle">Gestionnaires</div>
-        <div id="managers"></div>
-        <footer>
-          <button id="checks">Vérification</button
-          ><button id="history">Historique</button
-          ><button id="trash">Corbeille</button>
-        </footer>
+        <footer><button id="trash">Corbeille</button></footer>
       </aside>
       <div
         class="splitter"
@@ -79,7 +69,7 @@
         </div>
         <div class="tools">
           <strong id="folderTitle">Projet</strong
-          ><span id="selectedCount"></span><button id="view">Liste</button
+          ><span id="selectedCount"></span><button id="view">Tableau</button
           ><button id="columns">Colonnes</button>
         </div>
         <div id="tableScroll" tabindex="0" aria-label="Tableau des fiches">
@@ -118,7 +108,21 @@
       <section id="dialogBody"></section>
     </dialog>
     <div id="context" role="menu" hidden></div>
-    <output id="notice" role="status"></output>
+    <footer id="statusbar">
+      <output id="notice" role="status"></output><span id="localState"></span
+      ><button id="siteState" title="État du dépôt et synchronisation"></button>
+    </footer>
+    <div id="toolCommands" hidden>
+      <button id="import">Importer</button
+      ><button id="export">Exporter une copie</button
+      ><button id="backup">Sauvegarder la base</button
+      ><button id="backups">Restaurer une sauvegarde</button>
+      <button id="toggleLeft">Afficher / masquer les lieux</button
+      ><button id="toggleRight">Afficher / masquer la fiche</button>
+      <button id="checks">Vérification</button
+      ><button id="history">Historique</button>
+      <div id="managers"></div>
+    </div>
     <input
       hidden
       type="file"

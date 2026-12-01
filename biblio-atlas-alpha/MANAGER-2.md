@@ -1,3 +1,5 @@
+> Document historique de l’Alpha 1. Pour la livraison actuelle, ouvrir **MANAGER-2-ALPHA-2.md**.
+
 # Manager 2 — guide et migration
 
 Version 2.0.0-alpha.1 · 30 novembre 2026.

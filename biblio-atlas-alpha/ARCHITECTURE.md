@@ -1,3 +1,5 @@
+> Alpha 2 : le schéma SQLite actif est la version 3. Voir **MANAGER-2-ALPHA-2.md** pour la migration et la synchronisation du clone. Les sections ci-dessous documentent les versions antérieures.
+
 # Architecture du Manager 2
 
 La migration SQLite et les nouvelles commandes sont décrites dans **MANAGER-2.md**. Le schéma actif est désormais la version 2 (`manager/workspace.sql`), appliquée automatiquement sur la base V1. Le tableau est paginé côté SQLite et utilise une recherche FTS5 ; il ne charge plus toutes les fiches en mémoire. L’interface du site et son format public restent inchangés.

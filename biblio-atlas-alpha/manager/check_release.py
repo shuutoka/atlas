@@ -113,7 +113,7 @@ def run():
             assert op("query", trash=True)["total"] == 2
             op("restore", ids=[parent])
             assert op("query", trash=True)["total"] == 0
-            assert list((Path(tmp) / "sauvegardes").glob("*.sqlite"))
+            assert list((Path(tmp) / "sauvegardes").glob("*-automatique.zip"))
             print(
                 "OK · 699 coordonnées et noms · intégrité SQLite · export complet · médias · liens parent-enfant · conflits et annulation de lot"
             )

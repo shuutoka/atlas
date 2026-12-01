@@ -2,18 +2,30 @@
   "productName": "Biblio-Atlas Manager",
   "version": "1.0.0",
   "identifier": "fr.biblio-atlas.manager",
-  "build": { "frontendDist": "../ui" },
-  "app": { "windows": [] },
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": []
+  },
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "resources": {
       "../atlas.py": "engine/atlas.py",
       "../server.py": "engine/server.py",
       "../schema.sql": "engine/schema.sql",
       "../seed/": "engine/seed/",
       "../ui/": "engine/ui/",
-      "../python/": "engine/python/"
+      "../python/": "engine/python/",
+      "../workspace.py": "engine/workspace.py",
+      "../workspace.sql": "engine/workspace.sql",
+      "../project.py": "engine/project.py",
+      "../geography.py": "engine/geography.py",
+      "../window_size.py": "engine/window_size.py",
+      "../public-baseline.json": "engine/public-baseline.json"
     }
   }
 }

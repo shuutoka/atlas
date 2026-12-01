@@ -5,7 +5,11 @@ import re, shutil, sqlite3, tempfile, urllib.parse, uuid, xml.etree.ElementTree 
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = Path(os.environ.get("BIBLIO_ATLAS_HOME", Path.home() / "Biblio-Atlas"))
+import project
+
+DB_PATH = Path(project.settings()["database"])
+ROOT = DB_PATH.parent
+
 STATUS = ["Actif", "Dormant", "Éteint", "Incertain", "Inconnu"]
 KINDS = ["Volcan", "Maar", "Montagne", "Croix", "Source chaude"]
 ARRAYS = "aliases morphology style context tags".split()
@@ -57,8 +61,10 @@ def empty():
 
 def connect():
     ROOT.mkdir(parents=True, exist_ok=True)
-    db = ROOT / "atlas.sqlite"
+    db = DB_PATH
     if not db.exists():
+        if project.CONFIG.exists():
+            raise FileNotFoundError("Base configurée introuvable : " + str(db))
         seed = HERE / "seed/atlas.sqlite"
         if seed.exists():
             with (
@@ -463,15 +469,17 @@ def import_kml(c, raw, initial=False):
     return report
 
 
-def export(c):
-    dest = ROOT / "exports"
-    dest.mkdir(exist_ok=True)
+def export(c, dest=None):
+    import geography
+
+    dest = Path(dest or project.directory("exports"))
+    dest.mkdir(exist_ok=True, parents=True)
     stage = Path(tempfile.mkdtemp(prefix=".preparation-", dir=dest))
     data = stage / "data"
     atlas = data / "volcans"
     try:
         rows = [
-            record(r)
+            dict(record(r), folder_id=r["folder_id"])
             for r in c.execute(
                 "SELECT * FROM element WHERE deleted IS NULL ORDER BY id"
             )
@@ -482,6 +490,7 @@ def export(c):
             for r in rows
             if r["published"] and (r["id"] in parents or r["parent_id"] in parents)
         ]
+        write(atlas / "geography.json", geography.public_paths(c, rows))
         children = collections.defaultdict(list)
         for r in rows:
             if r["parent_id"]:

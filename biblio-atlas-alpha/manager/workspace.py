@@ -15,6 +15,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import atlas as A
+import project as P
+import geography as G
 
 SLOTS = ["continent", "country", "region", "subregion"]
 MULTI = A.ARRAYS
@@ -50,8 +52,8 @@ def uid():
 
 
 def full_backup(c, label="manuelle"):
-    dest = A.ROOT / "sauvegardes"
-    dest.mkdir(exist_ok=True)
+    dest = P.directory("backups")
+    dest.mkdir(exist_ok=True, parents=True)
     name = A.clock().replace(":", "-") + "-" + label + ".zip"
     with tempfile.TemporaryDirectory(dir=dest) as tmp:
         db = Path(tmp) / "atlas.sqlite"
@@ -68,10 +70,43 @@ def full_backup(c, label="manuelle"):
     return str(final)
 
 
+def audit(c, tables):
+    for table in tables:
+        cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
+
+        def obj(alias):
+            return (
+                "json_object("
+                + ",".join(
+                    "'"
+                    + k
+                    + "',"
+                    + (
+                        "hex(" + alias + "." + k + ")"
+                        if table == "imports" and k == "original"
+                        else alias + "." + k
+                    )
+                    for k in cols
+                )
+                + ")"
+            )
+
+        for verb in ["INSERT", "UPDATE", "DELETE"]:
+            before = "NULL" if verb == "INSERT" else obj("old")
+            after = "NULL" if verb == "DELETE" else obj("new")
+            key = ("old" if verb == "DELETE" else "new") + "." + KEYS.get(table, "id")
+            c.execute(f"""CREATE TRIGGER audit_{table}_{verb} AFTER {verb} ON {table}
+            WHEN (SELECT action_id FROM workspace_meta WHERE id=1) IS NOT NULL
+            BEGIN INSERT INTO changes(action_id,tab,row_key,before_row,after_row)
+            VALUES((SELECT action_id FROM workspace_meta WHERE id=1),'{table}',{key},{before},{after}); END""")
+
+
 def migrate(c):
     version = c.execute("PRAGMA user_version").fetchone()[0]
+    if version > 3:
+        raise ValueError("Base créée par une version plus récente du Manager.")
     if version >= 2:
-        return
+        return G.migrate(c)
     full_backup(c, "avant-migration-v2")
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -107,41 +142,14 @@ def migrate(c):
         c.execute(
             "CREATE TRIGGER search_delete AFTER DELETE ON element BEGIN DELETE FROM element_fts WHERE rowid=old.id; END"
         )
-        for table in TRACKED:
-            cols = [r[1] for r in c.execute(f"PRAGMA table_info({table})")]
-
-            def obj(alias):
-                return (
-                    "json_object("
-                    + ",".join(
-                        "'"
-                        + k
-                        + "',"
-                        + (
-                            "hex(" + alias + "." + k + ")"
-                            if table == "imports" and k == "original"
-                            else alias + "." + k
-                        )
-                        for k in cols
-                    )
-                    + ")"
-                )
-
-            for verb in ["INSERT", "UPDATE", "DELETE"]:
-                before = "NULL" if verb == "INSERT" else obj("old")
-                after = "NULL" if verb == "DELETE" else obj("new")
-                key = (
-                    ("old" if verb == "DELETE" else "new") + "." + KEYS.get(table, "id")
-                )
-                c.execute(f"""CREATE TRIGGER audit_{table}_{verb} AFTER {verb} ON {table}
-                WHEN (SELECT action_id FROM workspace_meta WHERE id=1) IS NOT NULL
-                BEGIN INSERT INTO changes(action_id,tab,row_key,before_row,after_row)
-                VALUES((SELECT action_id FROM workspace_meta WHERE id=1),'{table}',{key},{before},{after}); END""")
+        audit(c, TRACKED)
         c.execute("PRAGMA user_version=2")
         c.commit()
     except Exception:
         c.rollback()
         raise
+
+    G.migrate(c)
 
 
 def descendants(c, table, key):
@@ -324,6 +332,8 @@ def detail(c, key):
             (row["id"],),
         )
     ]
+    r["inherit"] = G.inherited(c, row["id"])
+    r["geography"] = G.path_for(c, row["folder_id"])
     r["children"] = [
         {"id": A.ident(x[0]), "name": x[1]}
         for x in c.execute(
@@ -569,7 +579,10 @@ def preview(c, a):
 
 def info(c):
     folders = [
-        dict(x) for x in c.execute("SELECT * FROM folder ORDER BY name COLLATE NOCASE")
+        dict(x)
+        for x in c.execute(
+            "SELECT f.*,coalesce(b.kind,'free') kind,b.locality_id FROM folder f LEFT JOIN folder_geo b ON b.id=f.id ORDER BY name COLLATE NOCASE"
+        )
     ]
     counts = {
         r[0]: r[1]
@@ -599,13 +612,17 @@ def info(c):
             for r in c.execute("SELECT * FROM vocabulary ORDER BY category,name")
         ],
         "revision": revision(c),
-        "version": "2.0.0-alpha.1",
+        "version": "2.0.0-alpha.2",
         "root": str(A.ROOT),
         "undo": bool(
-            c.execute("SELECT 1 FROM history WHERE undone=0 LIMIT 1").fetchone()
+            c.execute(
+                "SELECT 1 FROM history WHERE id>(SELECT id FROM history_boundary) AND undone=0 LIMIT 1"
+            ).fetchone()
         ),
         "redo": bool(
-            c.execute("SELECT 1 FROM history WHERE undone=1 LIMIT 1").fetchone()
+            c.execute(
+                "SELECT 1 FROM history WHERE id>(SELECT id FROM history_boundary) AND undone=1 LIMIT 1"
+            ).fetchone()
         ),
     }
 
@@ -629,6 +646,10 @@ def duplicate(c, key, folder="keep", parent="keep"):
             "INSERT INTO location_link VALUES(?,?,?,?)",
             (uid(), A.num(new), link["locality_id"], link["slot"]),
         )
+    c.execute(
+        "INSERT INTO inheritance SELECT ?,slots FROM inheritance WHERE id=?",
+        (A.num(new), row["id"]),
+    )
     return new
 
 
@@ -719,8 +740,8 @@ def folder_action(c, a):
             "UPDATE element SET deleted=NULL,updated=? WHERE deleted=?",
             (A.clock(), token),
         )
-    elif action == "merge":
-        target = a["target"]
+    elif action in ("merge", "unpack"):
+        target = a.get("target")
         hierarchy(c, "folder", key, target)
         c.execute("UPDATE element SET folder_id=? WHERE folder_id=?", (target, key))
         c.execute("UPDATE folder SET parent=? WHERE parent=?", (target, key))
@@ -746,6 +767,11 @@ def folder_action(c, a):
                         r["defaults"],
                     ),
                 )
+                kind = c.execute(
+                    "SELECT kind FROM folder_geo WHERE id=?", (old,)
+                ).fetchone()
+                if kind:
+                    G.binding(c, new, kind[0])
                 pending.remove(old)
         ids = [
             A.ident(r[0])
@@ -886,7 +912,7 @@ def vocabulary_action(c, a):
 
 def replay(c, redo):
     row = c.execute(
-        "SELECT * FROM history WHERE undone=? ORDER BY id "
+        "SELECT * FROM history WHERE id>(SELECT id FROM history_boundary) AND undone=? ORDER BY id "
         + ("ASC" if redo else "DESC")
         + " LIMIT 1",
         (1 if redo else 0,),
@@ -930,6 +956,28 @@ def replay(c, redo):
 
 def dispatch(c, a, legacy_dispatch):
     cmd = a["cmd"]
+    if cmd == "save_site":
+        local = dispatch(c, dict(a, cmd="save"), legacy_dispatch)
+        c.commit()
+        config = P.settings()
+        result = P.sync(c) if config["repo"] and config["onSave"] else None
+        return {"local": local, "sync": result}
+    if cmd == "settings":
+        return dict(P.settings(), activeDatabase=str(A.DB_PATH))
+    if cmd == "set_settings":
+        return P.configure(a["values"])
+    if cmd == "appearance":
+        return P.appearance(a["values"])
+    if cmd == "detect":
+        return P.detect(a["repo"])
+    if cmd == "verify":
+        return str(P.check(a["values"]))
+    if cmd == "browse":
+        return P.pick(a.get("path", ""), a.get("file", False))
+    if cmd == "sync":
+        return P.sync(c)
+    if cmd == "status":
+        return P.status(c, include_git=a.get("git", False))
     if cmd == "info":
         return info(c)
     if cmd == "query":
@@ -973,7 +1021,7 @@ def dispatch(c, a, legacy_dispatch):
     if cmd == "backups":
         return [
             {"name": f.name, "size": f.stat().st_size}
-            for f in sorted((A.ROOT / "sauvegardes").glob("*.zip"), reverse=True)
+            for f in sorted(P.directory("backups").glob("*.zip"), reverse=True)
         ]
     if cmd == "backup":
         return full_backup(c)
@@ -1004,23 +1052,22 @@ def dispatch(c, a, legacy_dispatch):
         return legacy_dispatch(c, a)
     if cmd == "list":
         return query(c, {"limit": 200})["rows"]
-    A.backup(c)
-    # Full media+database archive once per day, before the first mutation.
-    day = A.clock()[:10]
-    if not list((A.ROOT / "sauvegardes").glob(day + "*-automatique.zip")):
-        full_backup(c, "automatique")
+    P.backups_before(c, a)
     c.execute("BEGIN IMMEDIATE")
     if "revision" in a and a["revision"] != revision(c):
         raise ValueError("La base a changé. Actualisez l’aperçu avant validation.")
     if cmd in ["undo", "redo"]:
         return replay(c, cmd == "redo")
-    c.execute("DELETE FROM history WHERE undone=1")
+    c.execute(
+        "DELETE FROM history WHERE id>(SELECT id FROM history_boundary) AND undone=1"
+    )
     action = c.execute(
         "INSERT INTO history(label,created) VALUES(?,?)",
         (LABELS.get(cmd, cmd), A.clock()),
     ).lastrowid
     c.execute("UPDATE workspace_meta SET action_id=?", (action,))
     result = mutate(c, a)
+    G.after(c, a, result, action)
     c.execute("UPDATE workspace_meta SET action_id=NULL,revision=revision+1")
     if cmd == "purge":
         c.execute("DELETE FROM history")
@@ -1056,7 +1103,7 @@ def mutate(c, a):
     if cmd == "folder":
         return folder_action(c, a)
     if cmd == "locality":
-        return locality_action(c, a)
+        return G.edit_locality(c, a)
     if cmd == "vocabulary":
         return vocabulary_action(c, a)
     if cmd == "import":
@@ -1168,7 +1215,7 @@ def mutate(c, a):
 def restore_backup(c, a):
     previous_revision = revision(c)
     name = Path(a["name"]).name
-    path = A.ROOT / "sauvegardes" / name
+    path = P.directory("backups") / name
     if a.get("confirm") != "RESTAURER":
         raise ValueError("Confirmation requise.")
     if not path.is_file():
@@ -1184,7 +1231,7 @@ def restore_backup(c, a):
         with contextlib.closing(sqlite3.connect(Path(tmp) / "atlas.sqlite")) as source:
             if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Archive endommagée.")
-            if source.execute("PRAGMA user_version").fetchone()[0] not in [1, 2]:
+            if source.execute("PRAGMA user_version").fetchone()[0] not in [1, 2, 3]:
                 raise ValueError("Version incompatible.")
             if source.execute("PRAGMA foreign_key_check").fetchall():
                 raise ValueError("Relations invalides dans cette archive.")

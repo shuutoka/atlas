@@ -1,5 +1,13 @@
 # Historique du Manager
 
+## 2.0.0-alpha.2 — 30 novembre 2026
+
+- Arbre de lieux typés et volcans, héritage des champs géographiques, exceptions et transfert du contenu lors de la suppression.
+- Paramètres personnels persistants, thème système, sélection du clone Windows et chemins personnalisables.
+- Enregistrement de la fiche puis synchronisation vérifiée des données publiques dans le clone, détection de conflits et relance indépendante.
+- Barre d’état du projet et de Git, liste simple par défaut, outils avancés regroupés.
+- Migration SQLite 2 → 3 avec sauvegarde préalable. Voir MANAGER-2-ALPHA-2.md pour les vérifications et limites.
+
 ## 2.0.0-alpha.1 — 30 novembre 2026
 
 - Interface PC à trois panneaux redimensionnables, thèmes, préférences et onglets d’édition.

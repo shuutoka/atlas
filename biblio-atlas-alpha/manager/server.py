@@ -42,7 +42,6 @@ def legacy_dispatch(c, a):
         ]
     if cmd == "export":
         return export(c)
-    backup(c)
     c.execute("BEGIN IMMEDIATE")
     if cmd == "import":
         raw = base64.b64decode(a["raw"], validate=True)
@@ -180,8 +179,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--shell", action="store_true")
     args = p.parse_args()
+    if args.shell:
+        import window_size, project
+
+        window_size.start(project.PROFILE)
     with contextlib.closing(connect()) as c:
-        backup(c)
+        pass
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Local) as s:
         s.key = secrets.token_urlsafe(32)
         s.host = "127.0.0.1:" + str(s.server_port)

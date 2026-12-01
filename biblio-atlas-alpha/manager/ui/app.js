@@ -56,23 +56,12 @@ const checks = {
 };
 const tabs = {
   Général: ["name", "aliases", "status", "kind", "tags"],
-  Localisation: [
-    "continent",
-    "country",
-    "region",
-    "subregion",
-    "lat",
-    "lon",
-    "altitude",
-  ],
-  Volcanologie: ["morphology", "style", "context"],
-  Chronologie: ["age", "period", "eruption"],
+  Volcanologie: ["morphology", "style", "context", "age", "period", "eruption"],
   Description: ["description"],
   "Sous-édifices": [],
   Sources: [],
   Images: [],
-  Administration: ["published", "review", "incomplete", "notes"],
-  Historique: [],
+  Avancé: ["published", "review", "incomplete", "notes"],
 };
 const el = (tag, text = "") =>
   Object.assign(document.createElement(tag), { textContent: text });
@@ -85,7 +74,8 @@ const button = (label, fn) => {
 const options = (items, value = "") => {
   const s = el("select");
   for (const [id, name] of items) s.add(new Option(name, id));
-  s.value = value ?? "";
+  if ([...s.options].some((o) => o.value === String(value ?? "")))
+    s.value = value ?? "";
   return s;
 };
 function label(text, input) {
@@ -117,12 +107,13 @@ let prefs = {
   descending: false,
   columns: ["name", "country", "region", "status", "kind", "lat", "lon"],
   expanded: [],
-  view: "table",
-  theme: "light",
+  view: "list",
+  theme: "system",
 };
-try {
-  Object.assign(prefs, JSON.parse(localStorage.atlasManager2 || "{}"));
-} catch {}
+let config = await api("settings");
+Object.assign(prefs, config.appearance);
+let siteStatus = {},
+  saveQueue = Promise.resolve();
 let meta,
   rows = [],
   total = 0,
@@ -137,7 +128,11 @@ let meta,
   requestSerial = 0,
   anchor = 0;
 function savePrefs() {
-  localStorage.atlasManager2 = JSON.stringify(prefs);
+  const snapshot = structuredClone(prefs);
+  saveQueue = saveQueue
+    .catch(() => {})
+    .then(() => api("appearance", { values: snapshot }))
+    .catch(fail);
 }
 function notice(text) {
   $("#notice").textContent = text;
@@ -163,6 +158,8 @@ window.onbeforeunload = (e) => {
   }
 };
 async function api(cmd, data = {}) {
+  const save = cmd === "save";
+  if (save) cmd = "save_site";
   const response = await fetch("/api", {
     method: "POST",
     headers: { "X-Atlas-Key": key, "Content-Type": "application/json" },
@@ -170,6 +167,11 @@ async function api(cmd, data = {}) {
   });
   const result = await response.json();
   if (!response.ok) throw Error(result.error);
+  if (save) {
+    if (result.value.sync && !result.value.sync.ok)
+      notice("Base enregistrée · " + result.value.sync.error);
+    return result.value.local;
+  }
   return result.value;
 }
 function modal(title) {
@@ -233,10 +235,11 @@ async function refresh(reset = false) {
   $("#redo").disabled = !meta.redo;
   renderTree();
   renderTable();
+  await updateStatus();
 }
 async function changed(message = "Modifications enregistrées") {
   await refresh();
-  notice(message);
+  notice(siteStatus.error ? "Base enregistrée · " + siteStatus.error : message);
   if (current && !dirty) {
     try {
       current = await api("detail", { id: current.id });
@@ -250,6 +253,10 @@ async function changed(message = "Modifications enregistrées") {
 }
 function selectFolder(id) {
   if (!leave()) return;
+  current = null;
+  dirty = false;
+  ++openRecord.serial;
+  $("#editor").replaceChildren(el("h2", "Choisissez une fiche"));
   prefs.folder = id;
   prefs.scope = "folder";
   $("#scope").value = "folder";
@@ -258,7 +265,14 @@ function selectFolder(id) {
   $("#filter").value = "";
   selected.clear();
   savePrefs();
-  refresh(true).catch(fail);
+  refresh(true)
+    .then(() => {
+      if (id)
+        document
+          .querySelector('.treeRow[data-id="' + CSS.escape(id) + '"]')
+          ?.focus({ preventScroll: true });
+    })
+    .catch(fail);
 }
 function renderTree() {
   $("#roots").replaceChildren(
@@ -294,10 +308,11 @@ function renderTree() {
     row.className = "treeRow" + (prefs.folder === f.id ? " active" : "");
     row.style.paddingLeft = depth * 13 + "px";
     row.dataset.id = f.id;
+    row.tabIndex = 0;
     row.draggable = !f.deleted;
     const expanded = prefs.expanded.includes(f.id);
     const toggle = button(
-      byparent.get(f.id)?.length ? (expanded ? "▾" : "▸") : "·",
+      byparent.get(f.id)?.length || f.count ? (expanded ? "▾" : "▸") : "·",
       () => {
         prefs.expanded = expanded
           ? prefs.expanded.filter((x) => x !== f.id)
@@ -315,12 +330,20 @@ function renderTree() {
       renderTree();
     };
     const name = el("span", f.name);
+    const icon = el("span", f.kind === "free" ? "▱" : "◇");
+    icon.className = "folderIcon";
+    icon.title = kindsByFolder[f.kind];
+    row.append(icon);
     name.className = "name";
-    row.title = folderPath(f.id);
+    row.title = folderPath(f.id) + " · " + (kindsByFolder[f.kind] || "Dossier");
     const count = el("span", f.count);
     count.className = "number";
     row.append(toggle, name, count);
-    row.onclick = () => (f.deleted ? folderMenu(f) : selectFolder(f.id));
+    row.onclick = () => {
+      if (f.deleted) folderMenu(f);
+      else selectFolder(f.id);
+    };
+    row.onkeydown = (e) => folderKeys(e, f);
     row.oncontextmenu = (e) => {
       e.preventDefault();
       folderMenu(f, e);
@@ -333,8 +356,16 @@ function renderTree() {
     row.ondragover = (e) => e.preventDefault();
     row.ondrop = (e) => drop(e, f.id);
     container.append(row);
-    if (!search && expanded)
+    if (!search && expanded) {
       for (const child of byparent.get(f.id) || []) render(child, depth + 1);
+      if (!trashView && f.count) {
+        const box = el("div");
+        box.className = "treeLeaves";
+        box.style.paddingLeft = (depth + 1) * 13 + "px";
+        container.append(box);
+        listLeaves(box, f);
+      }
+    }
   };
   if (search)
     for (const f of folders.filter((x) =>
@@ -385,7 +416,7 @@ function folderMenu(f, e) {
   }
   context(e, [
     ["Nouveau volcan", () => quickCreate(f.id)],
-    ["Nouveau sous-dossier", () => folderDialog("create", f.id)],
+    ["Nouveau lieu ou sous-dossier", () => folderDialog("create", f.id)],
     ["Renommer / propriétés", () => folderDialog("properties", f.id)],
     ["Déplacer", () => folderDestination("move", f.id)],
     ["Dupliquer", () => folderDestination("duplicate", f.id)],
@@ -414,19 +445,7 @@ function folderMenu(f, e) {
       "Exporter le dossier",
       () => exportSelection({ query: { folder: f.id, recursive: true } }),
     ],
-    [
-      "Supprimer",
-      async () => {
-        if (
-          confirm(
-            "Mettre ce dossier, ses descendants et leurs fiches dans la corbeille ?",
-          )
-        ) {
-          await api("folder", { action: "delete", id: f.id });
-          await changed();
-        }
-      },
-    ],
+    ["Supprimer…", () => removeFolder(f)],
   ]);
 }
 function folderDialog(action, id = null) {
@@ -441,24 +460,30 @@ function folderDialog(action, id = null) {
   const parent = folderOptions(action === "create" ? id : f.parent);
   parent.options[0].textContent = "Racine";
   fields.append(label("Nom", name), label("Dossier parent", parent));
-  const defaults = {};
-  for (const slot of slots) {
-    const input = textInput(action === "create" ? "" : f.defaults[slot] || "");
-    defaults[slot] = input;
-    fields.append(
-      label(names[slot] + " par défaut pour les nouvelles fiches", input),
-    );
-  }
+  const kind = options(
+    Object.entries(kindsByFolder),
+    action === "create" ? "free" : f.kind,
+  );
+  fields.append(label("Type de lieu", kind));
   host.append(
     fields,
     button("Enregistrer", async () => {
-      await api("folder", {
+      const savedFolder = await api("folder", {
         action,
         id: action === "create" ? null : id,
         parent: parent.value || null,
         name: name.value,
-        defaults: Object.fromEntries(slots.map((s) => [s, defaults[s].value])),
+        kind: kind.value,
       });
+      if (action === "create") {
+        prefs.expanded = [
+          ...new Set([...prefs.expanded, parent.value].filter(Boolean)),
+        ];
+        prefs.scope = "folder";
+        prefs.folder = savedFolder;
+        $("#scope").value = "folder";
+        savePrefs();
+      }
       $("#dialog").close();
       await changed();
     }),
@@ -909,6 +934,7 @@ async function openRecord(id) {
 openRecord.serial = 0;
 function markDirty() {
   dirty = true;
+  paintStatus();
   $("#dirty").textContent = "Modifications non enregistrées";
   $("#dirty").className = "dirty";
 }
@@ -990,7 +1016,6 @@ function renderEditor() {
   const actions = el("div");
   actions.className = "editorActions";
   actions.append(
-    button("Enregistrer", saveRecord),
     button("Enregistrer + nouveau", async () => {
       await saveRecord();
       quickCreate(current.folder_id);
@@ -1036,7 +1061,37 @@ function renderEditor() {
       current.folder_id = folder.value || null;
       markDirty();
     };
-    fields.prepend(label("Dossier d’organisation", folder));
+    const breadcrumb = el("p", folderPath(current.folder_id) || "Sans dossier");
+    breadcrumb.className = "breadcrumb";
+    fields.prepend(breadcrumb, label("Lieu de classement", folder));
+    const mismatches = current.geography.filter(
+      (x) =>
+        slots.includes(x.kind) &&
+        !current.inherit.includes(x.kind) &&
+        current[x.kind] !== x.name,
+    );
+    if (mismatches.length)
+      fields.append(
+        el(
+          "small",
+          "Exceptions conservées · " +
+            mismatches
+              .map(
+                (x) =>
+                  names[x.kind] +
+                  " : " +
+                  (current[x.kind] || "vide") +
+                  " (dossier : " +
+                  x.name +
+                  ")",
+              )
+              .join(" · "),
+        ),
+      );
+    const coords = el("details");
+    coords.append(el("summary", "Coordonnées et géographie"));
+    fields.append(coords);
+    renderLocation(coords);
     const custom = meta.vocabulary.filter(
       (v) => v.category === "kind" && !kinds.includes(v.name),
     );
@@ -1074,7 +1129,7 @@ function renderEditor() {
       ),
     );
   }
-  if (activeTab === "Administration") {
+  if (activeTab === "Avancé") {
     fields.append(
       el("small", "Création · " + current.created),
       el("small", "Modification · " + current.updated),
@@ -1128,11 +1183,11 @@ function renderEditor() {
       }
     }
   }
-  if (activeTab === "Historique") {
+  if (activeTab === "Avancé") {
     const id = current.id;
     api("history", { id })
       .then((history) => {
-        if (current.id !== id || activeTab !== "Historique") return;
+        if (current?.id !== id || activeTab !== "Avancé") return;
         for (const item of history)
           fields.append(
             button(
@@ -1161,6 +1216,12 @@ function renderLocation(fields) {
     }),
   );
   fields.append(fieldInput("lat"), fieldInput("lon"), fieldInput("altitude"));
+  const exceptions = el("details");
+  exceptions.append(
+    el("summary", "Exceptions géographiques et autres localités"),
+  );
+  fields.append(exceptions);
+  fields = exceptions;
   for (const slot of slots) {
     const existing = current.locations.find((x) => x.slot === slot);
     const select = options(
@@ -1175,7 +1236,19 @@ function renderLocation(fields) {
       if (select.value) current.locations.push({ id: select.value, slot });
       markDirty();
     };
-    fields.append(label(names[slot], select));
+    const useTree = textInput("", "checkbox");
+    useTree.checked = current.inherit.includes(slot);
+    select.disabled = useTree.checked;
+    useTree.onchange = () => {
+      current.inherit = current.inherit.filter((s) => s !== slot);
+      if (useTree.checked) current.inherit.push(slot);
+      select.disabled = useTree.checked;
+      markDirty();
+    };
+    fields.append(
+      label(names[slot] + " hérité du dossier", useTree),
+      label(names[slot], select),
+    );
   }
   const extras = el("div");
   extras.className = "entries";
@@ -1252,13 +1325,17 @@ function parseCoordinates(text) {
   return result;
 }
 async function saveRecord() {
-  if (!current) return;
+  if (!current || !dirty) {
+    await syncIfEnabled();
+    return;
+  }
   await api("save", {
     id: current.id,
     updated: current.updated,
     data: current,
     folder: current.folder_id,
     locations: current.locations,
+    inherit: current.inherit,
     parent: current.parent_id,
   });
   dirty = false;
@@ -1367,6 +1444,14 @@ function quickCreate(folder = prefs.folder, parent = null) {
     label("Coordonnées facultatives · latitude, longitude", coords),
     label("Dossier", dest),
   );
+  const geographic = el("small");
+  const showGeo = () =>
+    (geographic.textContent = dest.value
+      ? "Classement hérité · " + folderPath(dest.value)
+      : "Sans classement");
+  dest.onchange = showGeo;
+  showGeo();
+  fields.append(geographic);
   host.append(fields);
   const create = async (again) => {
     const data = { name: name.value };
@@ -1658,8 +1743,10 @@ function localityManager() {
   list.className = "managerRows";
   const render = () => {
     list.replaceChildren();
-    for (const l of meta.localities.filter((x) =>
-      x.name.toLocaleLowerCase().includes(search.value.toLocaleLowerCase()),
+    for (const l of meta.localities.filter(
+      (x) =>
+        !meta.folders.some((f) => f.locality_id === x.id && f.deleted) &&
+        x.name.toLocaleLowerCase().includes(search.value.toLocaleLowerCase()),
     )) {
       const row = el("div");
       row.className = "managerRow";
@@ -1674,7 +1761,12 @@ function localityManager() {
         ),
         button("Modifier / déplacer", () => localityEdit(l)),
         button("Fusionner", () => localityDestination(l, true)),
-        button("Supprimer", () => localityDestination(l, false)),
+        button("Supprimer…", () => {
+          const f = meta.folders.find(
+            (f) => f.locality_id === l.id && !f.deleted,
+          );
+          return f ? removeFolder(f) : localityDestination(l, false);
+        }),
       );
       list.append(row);
     }
@@ -1983,6 +2075,7 @@ $("#view").onclick = () => {
   $("#view").textContent = prefs.view === "table" ? "Liste" : "Tableau";
   savePrefs();
   renderTable();
+  switchView();
 };
 $("#all").onclick = async () => {
   selected = new Set(await api("ids", query()));
@@ -2066,12 +2159,15 @@ $("#backup").onclick = async () => {
   }
 };
 $("#backups").onclick = () => backupsDialog().catch(fail);
-$("#theme").onclick = () => {
-  prefs.theme = prefs.theme === "dark" ? "light" : "dark";
-  document.body.classList.toggle("dark", prefs.theme === "dark");
-  savePrefs();
-};
-document.body.classList.toggle("dark", prefs.theme === "dark");
+const systemTheme = matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  document.body.classList.toggle(
+    "dark",
+    prefs.theme === "dark" || (prefs.theme === "system" && systemTheme.matches),
+  );
+}
+applyTheme();
+systemTheme.addEventListener("change", applyTheme);
 for (const side of ["Left", "Right"]) {
   document.body.classList.toggle("hide" + side, !!prefs["hide" + side]);
   $("#toggle" + side).onclick = () => {
@@ -2115,11 +2211,16 @@ $("#managers").append(
   ),
 );
 document.addEventListener("keydown", async (e) => {
+  if (e.defaultPrevented) return;
   const input = e.target.closest(
     "input,textarea,select,[contenteditable=true]",
   );
   if (e.key === "Escape") $("#context").hidden = true;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+  if (
+    !$("#dialog").open &&
+    (e.ctrlKey || e.metaKey) &&
+    e.key.toLowerCase() === "s"
+  ) {
     e.preventDefault();
     try {
       await saveRecord();
@@ -2172,10 +2273,339 @@ document.addEventListener("keydown", async (e) => {
     fail(error);
   }
 });
-refresh(true)
-  .then(() =>
-    notice(
-      "Manager 2 · Double-clic pour éditer une cellule · Ctrl+S pour enregistrer · Ctrl+Z pour annuler",
-    ),
-  )
-  .catch(fail);
+const kindsByFolder = {
+  free: "Dossier libre",
+  continent: "Continent",
+  macroregion: "Grande région continentale",
+  country: "Pays",
+  region: "Région",
+  subregion: "Sous-région",
+  territory: "Territoire",
+  island: "Île",
+  archipelago: "Archipel",
+  massif: "Massif",
+  complex: "Complexe volcanique",
+  other: "Autre localité",
+};
+
+async function listLeaves(box, folder) {
+  const list = await api("query", {
+    folder: folder.id,
+    recursive: false,
+    limit: 30,
+  });
+  if (!box.isConnected) return;
+  for (const record of list.rows) {
+    const leaf = button(record.name || record.id, () => {
+      selected = new Set([record.id]);
+      reflectSelection();
+      return openRecord(record.id);
+    });
+    leaf.dataset.record = record.id;
+    leaf.draggable = true;
+    leaf.ondragstart = (e) => {
+      e.dataTransfer.setData(
+        "application/x-atlas",
+        JSON.stringify({ type: "elements", ids: [record.id] }),
+      );
+    };
+    leaf.oncontextmenu = (e) => {
+      e.preventDefault();
+      selected = new Set([record.id]);
+      recordMenu(record, e);
+    };
+    box.append(leaf);
+  }
+  if (list.total > list.rows.length)
+    box.append(
+      button("Voir les " + list.total + " fiches", () =>
+        selectFolder(folder.id),
+      ),
+    );
+}
+function folderKeys(e, f) {
+  const k = e.key.toLowerCase(),
+    ctrl = e.ctrlKey || e.metaKey;
+  const ops = {
+    f2: () => folderDialog("properties", f.id),
+    delete: () => removeFolder(f),
+    insert: () => folderDialog("create", f.id),
+    enter: () => selectFolder(f.id),
+  };
+  if (ctrl && ["x", "c", "v"].includes(k)) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (k === "v") pasteObjects(f.id).catch(fail);
+    else {
+      clipboard = { type: "folder", id: f.id, cut: k === "x" };
+      notice(k === "x" ? "Dossier coupé" : "Dossier copié");
+    }
+  } else if (ops[k] && !f.deleted) {
+    e.preventDefault();
+    e.stopPropagation();
+    ops[k]();
+  }
+}
+function removeFolder(f) {
+  const host = modal("Supprimer « " + f.name + " »");
+  const mode = options(
+    [
+      ["parent", "Déplacer le contenu vers le parent"],
+      ["other", "Déplacer le contenu vers un autre lieu"],
+      ["trash", "Placer le dossier et son contenu dans la corbeille"],
+    ],
+    "parent",
+  );
+  const dest = folderOptions(null);
+  dest.hidden = true;
+  mode.onchange = () => (dest.hidden = mode.value !== "other");
+  const linked = el(
+    "p",
+    f.count +
+      " fiche(s) dans cette branche. Les associations explicites des autres fiches sont conservées.",
+  );
+  host.append(
+    linked,
+    label("Que faire du contenu ?", mode),
+    dest,
+    button("Confirmer", async () => {
+      await api("folder", {
+        id: f.id,
+        action: mode.value === "trash" ? "delete" : "unpack",
+        target: mode.value === "parent" ? f.parent : dest.value || null,
+      });
+      if (prefs.folder === f.id) {
+        prefs.folder = f.parent;
+        savePrefs();
+      }
+      $("#dialog").close();
+      await changed("Lieu placé dans la corbeille");
+    }),
+    button("Annuler", () => $("#dialog").close()),
+  );
+}
+function switchView() {
+  const table = prefs.view === "table";
+  document.body.classList.toggle("tableMode", table);
+  $("#view").textContent = table ? "Liste" : "Tableau";
+}
+function paintStatus() {
+  $("#localState").textContent = dirty
+    ? "Modifications non enregistrées"
+    : "Base enregistrée";
+  $("#siteState").textContent = !siteStatus.configured
+    ? "Configurer le dépôt"
+    : siteStatus.error
+      ? "Erreur de synchronisation"
+      : siteStatus.synced
+        ? "Site synchronisé"
+        : "Site à synchroniser";
+  $("#siteState").classList.toggle("error", !!siteStatus.error);
+  $("#siteState").title = [
+    siteStatus.error,
+    siteStatus.branch,
+    siteStatus.changes ? "Modifications Git en attente" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  if (siteStatus.branch)
+    $("#siteState").textContent +=
+      " · " + siteStatus.branch + (siteStatus.changes ? " ●" : "");
+}
+async function updateStatus() {
+  siteStatus = await api("status", { git: true });
+  paintStatus();
+}
+async function synchronize() {
+  notice("Mise à jour des données du site…");
+  const result = await api("sync");
+  await updateStatus();
+  notice(
+    result.ok
+      ? "Site synchronisé · " + result.changed + " fichier(s) mis à jour"
+      : "Base enregistrée · " + result.error,
+  );
+  return result;
+}
+async function syncIfEnabled() {
+  if (!config.repo || !config.onSave) {
+    notice("Base locale enregistrée");
+    return;
+  }
+  await synchronize();
+}
+function toolsDialog() {
+  const host = modal("Outils du projet");
+  for (const [section, ids] of [
+    ["Données", ["import", "export", "checks", "history"]],
+    ["Sauvegardes", ["backup", "backups"]],
+    ["Disposition", ["toggleLeft", "toggleRight"]],
+  ]) {
+    const group = el("div");
+    group.className = "toolGroup";
+    group.append(el("h3", section));
+    for (const id of ids) {
+      const command = $("#" + id);
+      group.append(
+        button(command.textContent, () => {
+          $("#dialog").close();
+          command.click();
+        }),
+      );
+    }
+    host.append(group);
+  }
+  const vocab = el("details");
+  vocab.append(el("summary", "Classifications, sources et localités avancées"));
+  for (const b of $("#managers").children)
+    vocab.append(button(b.textContent, () => b.click()));
+  host.append(vocab);
+}
+async function settingsDialog() {
+  config = await api("settings");
+  const host = modal("Paramètres"),
+    fields = el("div");
+  fields.className = "fields settingsFields";
+  const inputs = {};
+  function pathRow(k, title, file = false) {
+    const row = el("div");
+    row.className = "pathRow";
+    const input = textInput(config[k]);
+    inputs[k] = input;
+    const browse = button("Parcourir…", async () => {
+      const chosen = await api("browse", { file, path: input.value });
+      if (chosen) {
+        input.value = chosen;
+        if (k === "repo") await detectRepository();
+      }
+    });
+    row.append(label(title, input), browse);
+    return row;
+  }
+  const project = el("fieldset");
+  project.append(el("legend", "Projet"), pathRow("repo", "Dépôt GitHub local"));
+  const feedback = el("output");
+  feedback.className = "formFeedback";
+  async function detectRepository() {
+    try {
+      const found = await api("detect", { repo: inputs.repo.value });
+      inputs.web.value = found.web;
+      inputs.data.value = found.data;
+      feedback.textContent = "Catalogue volcan-v1 détecté.";
+    } catch (e) {
+      feedback.textContent = e.message;
+    }
+  }
+  const paths = () =>
+    Object.fromEntries(
+      Object.entries(inputs).map(([k, input]) => [k, input.value]),
+    );
+  project.append(
+    button("Détecter les chemins", detectRepository),
+    pathRow("web", "Projet web"),
+    pathRow("data", "Données publiques"),
+    button("Vérifier la configuration", async () => {
+      try {
+        const path = await api("verify", { values: paths() });
+        feedback.textContent = "Données vérifiées · " + path;
+      } catch (e) {
+        feedback.textContent = e.message;
+      }
+    }),
+    feedback,
+  );
+  const automatic = textInput("", "checkbox");
+  automatic.checked = config.onSave;
+  project.append(label("Mettre le site à jour avec Enregistrer", automatic));
+  const other = el("details");
+  other.append(
+    el("summary", "Base et dossiers de travail"),
+    pathRow("database", "Base SQLite (au prochain lancement)", true),
+    pathRow("exports", "Exports manuels"),
+    pathRow("backups", "Sauvegardes"),
+  );
+  const look = el("fieldset");
+  look.append(el("legend", "Apparence"));
+  const theme = options(
+    [
+      ["system", "Système"],
+      ["light", "Clair"],
+      ["dark", "Sombre"],
+    ],
+    prefs.theme,
+  );
+  look.append(label("Thème", theme));
+  const backups = el("details");
+  backups.append(el("summary", "Sauvegardes automatiques"));
+  const enabled = textInput("", "checkbox"),
+    important = textInput("", "checkbox"),
+    hours = textInput(config.hours, "number"),
+    retain = textInput(config.retain, "number");
+  enabled.checked = config.automatic;
+  important.checked = config.beforeImportant;
+  hours.min = retain.min = 1;
+  backups.append(
+    label("Activer la sauvegarde périodique", enabled),
+    label("Intervalle (heures)", hours),
+    label("Archives conservées par série", retain),
+    label("Sauvegarder avant une opération importante", important),
+    button("Restaurer une sauvegarde", backupsDialog),
+  );
+  const save = button("Enregistrer les paramètres", async () => {
+    try {
+      config = await api("set_settings", {
+        values: {
+          ...paths(),
+          onSave: automatic.checked,
+          automatic: enabled.checked,
+          beforeImportant: important.checked,
+          hours: hours.value,
+          retain: retain.value,
+        },
+      });
+      prefs.theme = theme.value;
+      applyTheme();
+      savePrefs();
+      await saveQueue;
+      $("#dialog").close();
+      await updateStatus();
+      notice(
+        "Paramètres enregistrés" +
+          (config.database !== activeDatabase
+            ? " · redémarrez pour ouvrir la base choisie"
+            : ""),
+      );
+    } catch (e) {
+      feedback.textContent = e.message;
+    }
+  });
+  fields.append(project, look, other, backups, save);
+  host.append(fields);
+}
+const activeDatabase = config.activeDatabase;
+$("#settings").onclick = () => settingsDialog().catch(fail);
+$("#tools").onclick = toolsDialog;
+$("#saveMain").onclick = () => saveRecord().catch(fail);
+$("#siteState").onclick = async () => {
+  if (!config.repo) return settingsDialog();
+  const host = modal("Données du site");
+  host.append(
+    el("p", siteStatus.error || $("#siteState").textContent),
+    el("p", config.data),
+    button("Relancer la synchronisation", async () => {
+      $("#dialog").close();
+      await synchronize();
+    }),
+    button("Paramètres", settingsDialog),
+  );
+};
+switchView();
+const firstMeta = await api("info");
+if (
+  prefs.folder &&
+  prefs.folder !== "unfiled" &&
+  !firstMeta.folders.some((f) => f.id === prefs.folder && !f.deleted)
+)
+  prefs.folder = null;
+await refresh(true);
+notice("Prêt");
