@@ -29,14 +29,12 @@ const names = {
   incomplete: "À compléter",
   updated: "Dernière modification",
   parent: "Édifice parent",
-  extra: "Autre localité",
 };
 const statuses = ["Actif", "Dormant", "Éteint", "Incertain", "Inconnu"];
 const kinds = ["Volcan", "Maar", "Montagne", "Croix", "Source chaude"];
 const arrays = ["aliases", "morphology", "style", "context", "tags"];
 const flags = ["published", "review", "incomplete"];
 const numbers = ["lat", "lon", "altitude"];
-const slots = ["continent", "country", "region", "subregion"];
 const checks = {
   sans_nom: "Sans nom",
   sans_description: "Sans description",
@@ -44,7 +42,7 @@ const checks = {
   coordonnees: "Coordonnées invalides",
   identiques: "Coordonnées identiques",
   doublons: "Noms identiques à vérifier",
-  localites: "Sans localité",
+  localites: "Sans variable géographique",
   inconnus: "Statut inconnu",
   incomplets: "À compléter",
   a_verifier: "À vérifier",
@@ -55,13 +53,14 @@ const checks = {
   brouillons: "Brouillons",
 };
 const tabs = {
-  Général: ["name", "aliases", "status", "kind", "tags"],
-  Volcanologie: ["morphology", "style", "context", "age", "period", "eruption"],
+  Général: ["name", "aliases", "status", "kind", "published"],
+  Variables: [],
+  Volcanologie: ["age", "period", "eruption"],
   Description: ["description"],
   "Sous-édifices": [],
   Sources: [],
   Images: [],
-  Avancé: ["published", "review", "incomplete", "notes"],
+  Avancé: ["review", "incomplete", "notes"],
 };
 const el = (tag, text = "") =>
   Object.assign(document.createElement(tag), { textContent: text });
@@ -105,13 +104,14 @@ let prefs = {
   recursive: true,
   sort: "name",
   descending: false,
-  columns: ["name", "country", "region", "status", "kind", "lat", "lon"],
+  columns: ["name", "status", "kind", "lat", "lon"],
   expanded: [],
   view: "list",
   theme: "system",
 };
 let config = await api("settings");
 Object.assign(prefs, config.appearance);
+prefs.columns = prefs.columns.filter((name) => !["country", "region", "continent", "subregion"].includes(name));
 let siteStatus = {},
   saveQueue = Promise.resolve();
 let meta,
@@ -235,6 +235,7 @@ async function refresh(reset = false) {
   $("#redo").disabled = !meta.redo;
   renderTree();
   renderTable();
+  switchView();
   await updateStatus();
 }
 async function changed(message = "Modifications enregistrées") {
@@ -330,12 +331,12 @@ function renderTree() {
       renderTree();
     };
     const name = el("span", f.name);
-    const icon = el("span", f.kind === "free" ? "▱" : "◇");
+    const icon = el("span", "📁");
+    icon.setAttribute("aria-hidden", "true");
     icon.className = "folderIcon";
-    icon.title = kindsByFolder[f.kind];
     row.append(icon);
     name.className = "name";
-    row.title = folderPath(f.id) + " · " + (kindsByFolder[f.kind] || "Dossier");
+    row.title = folderPath(f.id);
     const count = el("span", f.count);
     count.className = "number";
     row.append(toggle, name, count);
@@ -377,6 +378,12 @@ function renderTree() {
       (x) => !folders.some((p) => p.id === x.parent),
     ))
       render(f, 0);
+  if (!trashView && !search && prefs.folder === "unfiled") {
+    const box = el("div");
+    box.className = "treeLeaves";
+    container.append(box);
+    listLeaves(box, { id: "unfiled" });
+  }
   $("#folderTitle").textContent = trashView
     ? "Corbeille"
     : prefs.scope === "global"
@@ -415,10 +422,13 @@ function folderMenu(f, e) {
     return;
   }
   context(e, [
-    ["Nouveau volcan", () => quickCreate(f.id)],
-    ["Nouveau lieu ou sous-dossier", () => folderDialog("create", f.id)],
+    ["Nouvelle fiche", () => quickCreate(f.id)],
+    ["Nouveau sous-dossier", () => folderDialog("create", f.id)],
     ["Renommer / propriétés", () => folderDialog("properties", f.id)],
     ["Déplacer", () => folderDestination("move", f.id)],
+    ...[["up", "Monter"], ["down", "Descendre"]].map(([action, title]) => [
+      title, async () => { await api("folder", { action, id: f.id }); await changed(); },
+    ]),
     ["Dupliquer", () => folderDestination("duplicate", f.id)],
     ["Fusionner", () => folderDestination("merge", f.id)],
     [
@@ -460,11 +470,6 @@ function folderDialog(action, id = null) {
   const parent = folderOptions(action === "create" ? id : f.parent);
   parent.options[0].textContent = "Racine";
   fields.append(label("Nom", name), label("Dossier parent", parent));
-  const kind = options(
-    Object.entries(kindsByFolder),
-    action === "create" ? "free" : f.kind,
-  );
-  fields.append(label("Type de lieu", kind));
   host.append(
     fields,
     button("Enregistrer", async () => {
@@ -473,7 +478,6 @@ function folderDialog(action, id = null) {
         id: action === "create" ? null : id,
         parent: parent.value || null,
         name: name.value,
-        kind: kind.value,
       });
       if (action === "create") {
         prefs.expanded = [
@@ -891,8 +895,6 @@ function columnsDialog() {
         "name",
         "lat",
         "lon",
-        "country",
-        "region",
         "status",
         "kind",
         "altitude",
@@ -1050,8 +1052,8 @@ function renderEditor() {
   const fields = el("div");
   fields.className = "fields";
   host.append(fields);
-  if (activeTab === "Localisation") {
-    renderLocation(fields);
+  if (activeTab === "Variables") {
+    renderVariables(fields);
     return;
   }
   for (const field of tabs[activeTab]) fields.append(fieldInput(field));
@@ -1064,32 +1066,8 @@ function renderEditor() {
     const breadcrumb = el("p", folderPath(current.folder_id) || "Sans dossier");
     breadcrumb.className = "breadcrumb";
     fields.prepend(breadcrumb, label("Lieu de classement", folder));
-    const mismatches = current.geography.filter(
-      (x) =>
-        slots.includes(x.kind) &&
-        !current.inherit.includes(x.kind) &&
-        current[x.kind] !== x.name,
-    );
-    if (mismatches.length)
-      fields.append(
-        el(
-          "small",
-          "Exceptions conservées · " +
-            mismatches
-              .map(
-                (x) =>
-                  names[x.kind] +
-                  " : " +
-                  (current[x.kind] || "vide") +
-                  " (dossier : " +
-                  x.name +
-                  ")",
-              )
-              .join(" · "),
-        ),
-      );
     const coords = el("details");
-    coords.append(el("summary", "Coordonnées et géographie"));
+    coords.append(el("summary", "Coordonnées et altitude"));
     fields.append(coords);
     renderLocation(coords);
     const custom = meta.vocabulary.filter(
@@ -1143,7 +1121,6 @@ function renderEditor() {
     const targets = {
       âge: "age",
       "dernière éruption": "eruption",
-      type: "morphology",
       altitude: "altitude",
       activité: "status",
     };
@@ -1216,75 +1193,6 @@ function renderLocation(fields) {
     }),
   );
   fields.append(fieldInput("lat"), fieldInput("lon"), fieldInput("altitude"));
-  const exceptions = el("details");
-  exceptions.append(
-    el("summary", "Exceptions géographiques et autres localités"),
-  );
-  fields.append(exceptions);
-  fields = exceptions;
-  for (const slot of slots) {
-    const existing = current.locations.find((x) => x.slot === slot);
-    const select = options(
-      [
-        ["", "Non renseigné"],
-        ...meta.localities.map((l) => [l.id, l.name + " · " + l.kind]),
-      ],
-      existing?.id,
-    );
-    select.onchange = () => {
-      current.locations = current.locations.filter((x) => x.slot !== slot);
-      if (select.value) current.locations.push({ id: select.value, slot });
-      markDirty();
-    };
-    const useTree = textInput("", "checkbox");
-    useTree.checked = current.inherit.includes(slot);
-    select.disabled = useTree.checked;
-    useTree.onchange = () => {
-      current.inherit = current.inherit.filter((s) => s !== slot);
-      if (useTree.checked) current.inherit.push(slot);
-      select.disabled = useTree.checked;
-      markDirty();
-    };
-    fields.append(
-      label(names[slot] + " hérité du dossier", useTree),
-      label(names[slot], select),
-    );
-  }
-  const extras = el("div");
-  extras.className = "entries";
-  for (const link of current.locations.filter((x) => x.slot === "extra")) {
-    const row = el(
-      "div",
-      meta.localities.find((x) => x.id === link.id)?.name || link.id,
-    );
-    row.append(
-      button("Retirer", () => {
-        current.locations = current.locations.filter((x) => x !== link);
-        markDirty();
-        renderEditor();
-      }),
-    );
-    extras.append(row);
-  }
-  const extra = options([
-    ["", "Choisir une île, un massif ou une autre localité…"],
-    ...meta.localities.map((l) => [l.id, l.name + " · " + l.kind]),
-  ]);
-  extra.onchange = () => {
-    if (
-      extra.value &&
-      !current.locations.some((x) => x.id === extra.value && x.slot === "extra")
-    ) {
-      current.locations.push({ id: extra.value, slot: "extra" });
-      markDirty();
-      renderEditor();
-    }
-  };
-  fields.append(
-    extras,
-    extra,
-    button("Créer une localité", () => localityEdit(null, true)),
-  );
 }
 function parseCoordinates(text) {
   const dms = [
@@ -1334,8 +1242,7 @@ async function saveRecord() {
     updated: current.updated,
     data: current,
     folder: current.folder_id,
-    locations: current.locations,
-    inherit: current.inherit,
+    variables: current.variables,
     parent: current.parent_id,
   });
   dirty = false;
@@ -1447,7 +1354,7 @@ function quickCreate(folder = prefs.folder, parent = null) {
   const geographic = el("small");
   const showGeo = () =>
     (geographic.textContent = dest.value
-      ? "Classement hérité · " + folderPath(dest.value)
+      ? "Dossier · " + folderPath(dest.value)
       : "Sans classement");
   dest.onchange = showGeo;
   showGeo();
@@ -1535,14 +1442,8 @@ function bulkDialog(ids = [...selected]) {
   const choices = {};
   for (const field of [
     "folder",
-    ...slots,
-    "extra",
     "status",
     "kind",
-    "morphology",
-    "style",
-    "context",
-    "tags",
     "published",
     "incomplete",
     "review",
@@ -1551,9 +1452,7 @@ function bulkDialog(ids = [...selected]) {
     const input =
       field === "folder"
         ? folderOptions(null)
-        : field === "extra"
-          ? options(meta.localities.map((l) => [l.id, l.name + " · " + l.kind]))
-          : field === "status"
+        : field === "status"
             ? options(statuses.map((x) => [x, x]))
             : field === "kind"
               ? options(kinds.map((x) => [x, x]))
@@ -1563,54 +1462,22 @@ function bulkDialog(ids = [...selected]) {
                     ["false", "Non"],
                   ])
                 : textInput();
-    if (field === "extra") {
-      input.multiple = true;
-      input.size = 5;
-    }
-    const mode =
-      arrays.includes(field) || field === "extra"
-        ? options([
-            ["replace", "Remplacer"],
-            ["add", "Ajouter"],
-            ["remove", "Retirer"],
-          ])
-        : null;
     const row = el("div");
     row.className = "pair";
     row.append(label(names[field] || "Dossier", check), input);
-    if (mode) row.append(mode);
     fields.append(row);
-    choices[field] = { check, input, mode };
+    choices[field] = { check, input };
   }
   host.append(
     button("Voir l’aperçu", () => {
-      const patch = {},
-        multiple = {};
-      let folder = "keep",
-        extraLocations;
-      for (const [field, x] of Object.entries(choices))
-        if (x.check.checked) {
-          if (field === "folder") folder = x.input.value || null;
-          else if (field === "extra")
-            extraLocations = {
-              mode: x.mode.value,
-              ids: [...x.input.selectedOptions].map((o) => o.value),
-            };
-          else if (x.mode)
-            multiple[field] = {
-              mode: x.mode.value,
-              values: x.input.value
-                .split("|")
-                .map((s) => s.trim())
-                .filter(Boolean),
-            };
-          else
-            patch[field] = flags.includes(field)
-              ? x.input.value === "true"
-              : x.input.value;
-        }
-      const data = { ids, patch, arrays: multiple };
-      if (extraLocations) data.extra_locations = extraLocations;
+      const patch = {};
+      let folder = "keep";
+      for (const [field, {check, input}] of Object.entries(choices)) {
+        if (!check.checked) continue;
+        if (field === "folder") folder = input.value || null;
+        else patch[field] = flags.includes(field) ? input.value === "true" : input.value;
+      }
+      const data = { ids, patch };
       if (folder !== "keep") data.folder = folder;
       return confirmBulk(data);
     }),
@@ -1624,12 +1491,8 @@ function replaceDialog() {
         "name",
         "description",
         "notes",
-        "continent",
-        "country",
-        "region",
-        "subregion",
       ],
-      ...arrays,
+      "aliases",
     ].map((k) => [k, names[k]]),
   );
   const find = textInput(),
@@ -1673,135 +1536,119 @@ async function exportSelection(
     }),
   );
 }
-function localityEdit(l = null, fromEditor = false) {
-  const host = modal(l ? "Modifier la localité" : "Créer une localité"),
-    fields = el("div");
-  fields.className = "fields";
-  const name = textInput(l?.name),
-    kind = options(
-      [
-        ["continent", "Continent"],
-        ["country", "Pays"],
-        ["region", "Région"],
-        ["subregion", "Sous-région"],
-        ["territory", "Territoire"],
-        ["island", "Île"],
-        ["archipelago", "Archipel"],
-        ["massif", "Massif"],
-        ["other", "Autre zone"],
-      ],
-      l?.kind || "other",
-    );
-  const parent = options(
-    [["", "Aucune"], ...meta.localities.map((x) => [x.id, x.name])],
-    l?.parent,
-  );
-  fields.append(
-    label("Nom", name),
-    label("Type", kind),
-    label("Localité parente", parent),
-  );
-  if (l) kind.disabled = true;
-  host.append(
-    fields,
-    button("Enregistrer", async () => {
-      if (!name.value.trim()) throw Error("Nom requis.");
-      const id = await api("locality", {
-        action: l ? "rename" : "create",
-        id: l?.id,
-        name: name.value,
-        parent: parent.value || null,
-        kind: kind.value,
-      });
-      meta = await api("info");
-      if (fromEditor) {
-        current.locations.push({
-          id,
-          slot:
-            slots.includes(kind.value) &&
-            !current.locations.some((x) => x.slot === kind.value)
-              ? kind.value
-              : "extra",
-        });
-        markDirty();
-        $("#dialog").close();
-        renderEditor();
-        renderTree();
-      } else {
-        await changed();
-        localityManager();
-      }
-    }),
-  );
-}
-function localityManager() {
-  if (!leave()) return;
-  const host = modal("Localités géographiques"),
-    search = textInput();
-  search.placeholder = "Filtrer les localités…";
+const variableFamilies = [
+  ["geography", "Géographie"], ["morphology", "Morphologie"],
+  ["style", "Style éruptif"], ["context", "Contexte géologique"], ["tags", "Autres variables"],
+];
+const geographicTypes = [
+  ["continent", "Continent"], ["country", "Pays"], ["region", "Région"],
+  ["territory", "Territoire"], ["island", "Île"], ["archipelago", "Archipel"],
+  ["ocean", "Océan"], ["other", "Autre"],
+];
+const variableLabel = (v) => v.name + (v.kind ? " · " + new Map(geographicTypes).get(v.kind) : "");
+const normalized = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLocaleLowerCase();
+
+function renderVariables(host) {
+  const family = options(variableFamilies);
+  const search = textInput("", "search");
   const list = el("div");
-  list.className = "managerRows";
-  const render = () => {
+  list.className = "variableList";
+  const paint = () => {
     list.replaceChildren();
-    for (const l of meta.localities.filter(
-      (x) =>
-        !meta.folders.some((f) => f.locality_id === x.id && f.deleted) &&
-        x.name.toLocaleLowerCase().includes(search.value.toLocaleLowerCase()),
+    for (const v of meta.variables.filter((v) =>
+      v.family === family.value && normalized(variableLabel(v)).includes(normalized(search.value))
+    )) {
+      const input = textInput("", "checkbox");
+      input.checked = current.variables.includes(v.id);
+      input.onchange = () => {
+        current.variables = input.checked
+          ? [...current.variables, v.id]
+          : current.variables.filter((id) => id !== v.id);
+        markDirty();
+      };
+      list.append(label(variableLabel(v), input));
+    }
+  };
+  family.onchange = search.oninput = paint;
+  host.append(label("Famille", family), label("Rechercher", search), list);
+  paint();
+}
+
+function variableManager(selectedFamily = "geography") {
+  const host = modal("Variables");
+  const family = options(variableFamilies, selectedFamily);
+  const search = textInput("", "search");
+  const list = el("div");
+  list.className = "variableList";
+  const paint = () => {
+    list.replaceChildren();
+    for (const v of meta.variables.filter((v) =>
+      v.family === family.value && normalized(variableLabel(v)).includes(normalized(search.value))
     )) {
       const row = el("div");
-      row.className = "managerRow";
+      row.className = "variableRow";
       row.append(
-        el(
-          "span",
-          l.name +
-            " · " +
-            l.kind +
-            " · " +
-            (meta.localities.find((x) => x.id === l.parent)?.name || "racine"),
-        ),
-        button("Modifier / déplacer", () => localityEdit(l)),
-        button("Fusionner", () => localityDestination(l, true)),
-        button("Supprimer…", () => {
-          const f = meta.folders.find(
-            (f) => f.locality_id === l.id && !f.deleted,
-          );
-          return f ? removeFolder(f) : localityDestination(l, false);
+        el("strong", variableLabel(v)),
+        button(v.usage + " fiche(s)", async () => {
+          const records = await api("variable_usage", { id: v.id });
+          const panel = modal("Fiches associées à " + v.name);
+          panel.append(button("Retour aux variables", () => variableManager(v.family)));
+          for (const r of records)
+            panel.append(button(r.name || r.id, async () => {
+              $("#dialog").close();
+              await openRecord(r.id);
+            }));
         }),
+        button("Modifier", () => variableEdit(family.value, v)),
+        button("Fusionner", () => variableRemove(v, true)),
+        button("Supprimer", () => variableRemove(v, false)),
       );
       list.append(row);
     }
   };
-  search.oninput = render;
-  host.append(
-    button("Nouvelle localité", () => localityEdit()),
-    search,
-    list,
-  );
-  render();
+  family.onchange = search.oninput = paint;
+  host.append(label("Famille", family), label("Rechercher", search),
+    button("Nouvelle variable", () => variableEdit(family.value)), list);
+  paint();
 }
-function localityDestination(l, merge) {
-  const host = modal(
-    (merge ? "Fusionner" : "Supprimer") + " « " + l.name + " »",
-  );
-  const target = options([
-    ["", merge ? "Choisir une destination" : "Retirer les associations"],
-    ...meta.localities.filter((x) => x.id !== l.id).map((x) => [x.id, x.name]),
-  ]);
-  host.append(
-    el(
-      "p",
-      "Les fiches seront réaffectées à la destination choisie. Sans destination, leurs associations à cette localité seront retirées. Les fiches restent dans la base.",
-    ),
-    target,
-    button("Valider", async () => {
-      await api("locality", {
-        action: merge ? "merge" : "delete",
-        id: l.id,
-        target: target.value || null,
-      });
+
+function variableEdit(initial, variable = null) {
+  const host = modal(variable ? "Modifier la variable" : "Nouvelle variable");
+  const name = textInput(variable?.name || "");
+  const family = options(variableFamilies, initial);
+  const kind = options(geographicTypes, variable?.kind || "other");
+  const typeLabel = label("Type géographique", kind);
+  const paint = () => (typeLabel.hidden = family.value !== "geography");
+  family.onchange = paint;
+  paint();
+  host.append(label("Nom", name), label("Famille", family), typeLabel,
+    button("Enregistrer", async () => {
+      await api("variable", { action: variable ? "edit" : "create", id: variable?.id,
+        name: name.value, family: family.value, kind: kind.value });
       await changed();
-      localityManager();
+      variableManager(family.value);
     }),
+    button("Annuler", () => variableManager(initial)),
+  );
+  name.focus();
+}
+
+function variableRemove(variable, merge) {
+  const host = modal((merge ? "Fusionner " : "Supprimer ") + variable.name);
+  const target = options([["", "Choisir une variable…"],
+    ...meta.variables.filter((v) => v.id !== variable.id && v.family === variable.family)
+      .map((v) => [v.id, variableLabel(v)]),
+  ]);
+  host.append(el("p", variable.usage + " fiche(s) concernée(s). Les fiches sont conservées."));
+  if (merge) host.append(label("Variable de destination", target));
+  host.append(
+    button(merge ? "Confirmer la fusion" : "Confirmer la suppression", async () => {
+      await api("variable", { action: merge ? "merge" : "delete", id: variable.id,
+        target: target.value, confirmedUsage: variable.usage });
+      await changed();
+      variableManager(variable.family);
+    }),
+    button("Annuler", () => variableManager(variable.family)),
   );
 }
 function vocabularyManager(category) {
@@ -2043,7 +1890,7 @@ $("#undo").onclick = () => undo().catch(fail);
 $("#redo").onclick = () => undo(true).catch(fail);
 $("#newFolder").onclick = () =>
   folderDialog("create", prefs.folder === "unfiled" ? null : prefs.folder);
-$("#new").onclick = () => quickCreate();
+$("#new").onclick = $("#newMain").onclick = () => quickCreate();
 $("#bulk").onclick = () => {
   try {
     bulkDialog();
@@ -2070,9 +1917,14 @@ $("#delete").onclick = () =>
 $("#selectionExport").onclick = () => exportSelection().catch(fail);
 $("#replace").onclick = replaceDialog;
 $("#columns").onclick = columnsDialog;
-$("#view").onclick = () => {
+for (const control of document.querySelectorAll(".viewToggle")) control.onclick = () => {
+  if (trashView) {
+    trashView = false;
+    prefs.view = "list";
+    savePrefs();
+    return refresh(true);
+  }
   prefs.view = prefs.view === "table" ? "list" : "table";
-  $("#view").textContent = prefs.view === "table" ? "Liste" : "Tableau";
   savePrefs();
   renderTable();
   switchView();
@@ -2202,9 +2054,10 @@ for (const side of ["Left", "Right"]) {
     savePrefs();
   };
 }
+$("#variablesMain").onclick = () => { if (leave()) variableManager(); };
 $("#managers").append(
-  button("Localités", localityManager),
-  ...["morphology", "style", "context", "tags", "kind", "source"].map((k) =>
+
+  ...["kind", "source"].map((k) =>
     button(k === "source" ? "Sources récurrentes" : names[k], () =>
       vocabularyManager(k),
     ),
@@ -2273,34 +2126,31 @@ document.addEventListener("keydown", async (e) => {
     fail(error);
   }
 });
-const kindsByFolder = {
-  free: "Dossier libre",
-  continent: "Continent",
-  macroregion: "Grande région continentale",
-  country: "Pays",
-  region: "Région",
-  subregion: "Sous-région",
-  territory: "Territoire",
-  island: "Île",
-  archipelago: "Archipel",
-  massif: "Massif",
-  complex: "Complexe volcanique",
-  other: "Autre localité",
-};
-
-async function listLeaves(box, folder) {
+async function listLeaves(box, folder, offset = 0) {
   const list = await api("query", {
     folder: folder.id,
     recursive: false,
     limit: 30,
+    offset,
   });
   if (!box.isConnected) return;
   for (const record of list.rows) {
     const leaf = button(record.name || record.id, () => {
       selected = new Set([record.id]);
+      prefs.folder = folder.id;
+      savePrefs();
       reflectSelection();
       return openRecord(record.id);
     });
+    const symbols = { Volcan: "volcan", Maar: "maar", Montagne: "montagne", Croix: "croix", "Source chaude": "source" };
+    const namespace = "http://www.w3.org/2000/svg";
+    const icon = document.createElementNS(namespace, "svg");
+    const shape = document.createElementNS(namespace, "use");
+    icon.setAttribute("class", "treeMarker");
+    icon.setAttribute("aria-hidden", "true");
+    shape.setAttribute("href", "volcans.svg#" + (symbols[record.kind] || "croix"));
+    icon.append(shape);
+    leaf.prepend(icon);
     leaf.dataset.record = record.id;
     leaf.draggable = true;
     leaf.ondragstart = (e) => {
@@ -2316,12 +2166,14 @@ async function listLeaves(box, folder) {
     };
     box.append(leaf);
   }
-  if (list.total > list.rows.length)
-    box.append(
-      button("Voir les " + list.total + " fiches", () =>
-        selectFolder(folder.id),
-      ),
-    );
+  const next = offset + list.rows.length;
+  if (list.total > next) {
+    const more = button("Afficher les fiches suivantes", async () => {
+      more.remove();
+      await listLeaves(box, folder, next);
+    });
+    box.append(more);
+  }
 }
 function folderKeys(e, f) {
   const k = e.key.toLowerCase(),
@@ -2351,7 +2203,7 @@ function removeFolder(f) {
   const mode = options(
     [
       ["parent", "Déplacer le contenu vers le parent"],
-      ["other", "Déplacer le contenu vers un autre lieu"],
+      ["other", "Déplacer le contenu vers un autre dossier"],
       ["trash", "Placer le dossier et son contenu dans la corbeille"],
     ],
     "parent",
@@ -2379,15 +2231,16 @@ function removeFolder(f) {
         savePrefs();
       }
       $("#dialog").close();
-      await changed("Lieu placé dans la corbeille");
+      await changed("Dossier placé dans la corbeille");
     }),
     button("Annuler", () => $("#dialog").close()),
   );
 }
 function switchView() {
-  const table = prefs.view === "table";
+  const table = prefs.view === "table" || trashView;
   document.body.classList.toggle("tableMode", table);
-  $("#view").textContent = table ? "Liste" : "Tableau";
+  for (const control of document.querySelectorAll(".viewToggle"))
+    control.textContent = table ? "Arborescence" : "Tableau";
 }
 function paintStatus() {
   $("#localState").textContent = dirty
@@ -2456,10 +2309,22 @@ function toolsDialog() {
     host.append(group);
   }
   const vocab = el("details");
-  vocab.append(el("summary", "Classifications, sources et localités avancées"));
+  vocab.append(el("summary", "Pictogrammes et sources récurrentes"));
   for (const b of $("#managers").children)
     vocab.append(button(b.textContent, () => b.click()));
-  host.append(vocab);
+  host.append(vocab, button("Géographie à vérifier", async () => {
+    const entries = await api("migration_review");
+    const panel = modal("Géographie à vérifier");
+    panel.append(el("p", entries.length + " valeur(s) historique(s) à vérifier dans les fiches."));
+    const list = el("div");
+    list.className = "variableList";
+    for (const entry of entries)
+      list.append(button(entry.id + " · " + entry.name, async () => {
+        $("#dialog").close();
+        await openRecord(entry.id);
+      }));
+    panel.append(list);
+  }));
 }
 async function settingsDialog() {
   config = await api("settings");

@@ -615,3 +615,19 @@ details button {
   font-weight: 600;
   cursor: pointer;
 }
+
+body:not(.tableMode):not(.hideLeft):not(.hideRight) #workspace {
+  grid-template-columns: var(--left) 5px minmax(0, 1fr);
+}
+body:not(.tableMode) #collection,
+body:not(.tableMode) #splitRight { display: none; }
+.variableList { max-height: 48vh; overflow: auto; }
+.variableList > label { display: flex; flex-direction: row; align-items: center; gap: .5rem; }
+.variableRow { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .3rem 0; }
+.variableRow > strong { flex: 1 1 12rem; }
+
+body:not(.tableMode).hideLeft #workspace { grid-template-columns: 0 0 minmax(0, 1fr); }
+body:not(.tableMode).hideRight #workspace { grid-template-columns: minmax(var(--left), 1fr) 0 0; }
+body:not(.tableMode).hideLeft.hideRight #workspace { grid-template-columns: 0 0 1fr; }
+
+.treeMarker { width: 1.05rem; height: 1.05rem; margin-right: .4rem; vertical-align: middle; fill: currentColor; }

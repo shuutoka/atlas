@@ -470,7 +470,7 @@ def import_kml(c, raw, initial=False):
 
 
 def export(c, dest=None):
-    import geography
+    import structure
 
     dest = Path(dest or project.directory("exports"))
     dest.mkdir(exist_ok=True, parents=True)
@@ -490,7 +490,16 @@ def export(c, dest=None):
             for r in rows
             if r["published"] and (r["id"] in parents or r["parent_id"] in parents)
         ]
-        write(atlas / "geography.json", geography.public_paths(c, rows))
+        contract = structure.projection(c, rows)
+        write(atlas / "structure.json", contract)
+        variables = {v["id"]: v for v in contract["variables"]}
+        for row in rows:
+            attached = [variables[key] for key in contract["ficheVariables"].get(row["id"], [])]
+            for family in structure.FAMILIES[1:]:
+                row[family] = [v["name"] for v in attached if v["family"] == family]
+            for field in ("continent", "country", "region", "subregion"):
+                row[field] = ""
+
         children = collections.defaultdict(list)
         for r in rows:
             if r["parent_id"]:

@@ -1,6 +1,6 @@
 {
   "productName": "Biblio-Atlas Manager",
-  "version": "1.0.0",
+  "version": "3.0.0-alpha.1",
   "identifier": "fr.biblio-atlas.manager",
   "build": {
     "frontendDist": "../ui"
@@ -23,7 +23,7 @@
       "../workspace.py": "engine/workspace.py",
       "../workspace.sql": "engine/workspace.sql",
       "../project.py": "engine/project.py",
-      "../geography.py": "engine/geography.py",
+      "../structure.py": "engine/structure.py",
       "../window_size.py": "engine/window_size.py",
       "../public-baseline.json": "engine/public-baseline.json"
     }

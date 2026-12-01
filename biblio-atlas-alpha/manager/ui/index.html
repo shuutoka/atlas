@@ -3,16 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Biblio-Atlas Manager 2</title>
+    <title>Biblio-Atlas Manager 3</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header>
-      <strong>Biblio-Atlas <small>Manager 2 · Alpha</small></strong>
+      <strong>Biblio-Atlas <small>Manager 3 · Alpha</small></strong>
       <nav aria-label="Commandes du projet">
         <button id="saveMain" class="primary">Enregistrer</button>
         <button id="undo" title="Ctrl+Z">Annuler</button
         ><button id="redo" title="Ctrl+Maj+Z">Rétablir</button>
+        <button id="newMain">＋ Fiche</button>
+        <button id="variablesMain">Variables</button>
+        <button class="viewToggle">Tableau</button>
         <button id="tools">Outils</button
         ><button id="settings">Paramètres</button>
       </nav>
@@ -20,7 +23,7 @@
     <main id="workspace">
       <aside id="navigation">
         <div class="navTitle">
-          Lieux <button id="newFolder" title="Créer un dossier">＋</button>
+          Dossiers <button id="newFolder" title="Créer un dossier">＋</button>
         </div>
         <input
           id="folderSearch"
@@ -44,7 +47,7 @@
           <input
             id="search"
             type="search"
-            placeholder="Rechercher nom, alias, localité, description, tag, ID…"
+            placeholder="Rechercher nom, alias, variable, description, ID…"
             aria-label="Rechercher les fiches"
           />
         </div>
@@ -69,7 +72,7 @@
         </div>
         <div class="tools">
           <strong id="folderTitle">Projet</strong
-          ><span id="selectedCount"></span><button id="view">Tableau</button
+          ><span id="selectedCount"></span><button id="view" class="viewToggle">Tableau</button
           ><button id="columns">Colonnes</button>
         </div>
         <div id="tableScroll" tabindex="0" aria-label="Tableau des fiches">
@@ -117,7 +120,7 @@
       ><button id="export">Exporter une copie</button
       ><button id="backup">Sauvegarder la base</button
       ><button id="backups">Restaurer une sauvegarde</button>
-      <button id="toggleLeft">Afficher / masquer les lieux</button
+      <button id="toggleLeft">Afficher / masquer les dossiers</button
       ><button id="toggleRight">Afficher / masquer la fiche</button>
       <button id="checks">Vérification</button
       ><button id="history">Historique</button>

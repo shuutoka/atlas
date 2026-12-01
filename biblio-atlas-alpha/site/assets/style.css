@@ -564,3 +564,11 @@ textarea {
     gap: 6px;
   }
 }
+
+#filters details[data-family] { padding: .25rem .4rem; }
+#filters details[data-family] > div { max-height: 10rem; overflow: auto; }
+#filters details[data-family] label { display: flex; align-items: center; gap: .4rem; }
+#filters details[data-family] input[type="checkbox"] { width: auto; }
+#filters details[data-family] label[hidden] { display: none; }
+.filterBox { max-height: 48vh; overflow: auto; }
+#filters details[data-family] { grid-column: 1 / -1; }

@@ -332,7 +332,7 @@ def status(c, config=None, include_git=False):
 def eligible(rel):
     return bool(
         re.fullmatch(
-            r"projects\.json|volcans/(?:index\.json|geography\.json|fiches/VOL-[0-9]+\.json|media/[a-f0-9]{64}\.(?:jpg|jpeg|webp|gif|png))",
+            r"projects\.json|volcans/(?:index\.json|structure\.json|geography\.json|fiches/VOL-[0-9]+\.json|media/[a-f0-9]{64}\.(?:jpg|jpeg|webp|gif|png))",
             rel,
         )
     )
@@ -371,6 +371,27 @@ def validate_export(folder):
         raise ValueError("Index et fiches incohérents.")
     if any(r["parent_id"] and r["parent_id"] not in records for r in records.values()):
         raise ValueError("Parent public absent.")
+    catalog = read_file(folder / "volcans/structure.json", {})
+    if catalog.get("version") != 1:
+        raise ValueError("Version de l’arborescence publique invalide.")
+    folders = {f["id"]: f for f in catalog["folders"]}
+    variables = {v["id"] for v in catalog["variables"]}
+    if len(folders) != len(catalog["folders"]) or len(variables) != len(catalog["variables"]):
+        raise ValueError("Identifiants publics en double.")
+    for key in folders:
+        visited = set()
+        while key is not None:
+            if key not in folders or key in visited:
+                raise ValueError("Parent de dossier absent ou cycle dans les dossiers.")
+            visited.add(key)
+            key = folders[key]["parent"]
+    membership = catalog["ficheFolders"]
+    associations = catalog["ficheVariables"]
+    if (set(membership) != records.keys() or set(associations) - records.keys()
+        or any(key is not None and key not in folders for key in membership.values())
+        or any(len(set(ids)) != len(ids) or set(ids) - variables for ids in associations.values())):
+        raise ValueError("Associations publiques invalides.")
+
 
 
 def file_stamps(root):
@@ -438,7 +459,13 @@ def publish_snapshot(c, config):
         data = check(config)
         check_private(config)
         base = read_file(A.HERE / "public-baseline.json", {})
-        expected = state.get("hashes", base)
+        expected = dict(state.get("hashes", base))
+        # A first v4 installation may add the release catalog to a checkout synchronized by v3.
+        contract = "volcans/structure.json"
+        if contract not in expected and (data / contract).is_file():
+            if digest(data / contract) == base.get(contract):
+                expected[contract] = base[contract]
+
         with tempfile.TemporaryDirectory(dir=PROFILE) as temp:
             built = Path(A.export(c, Path(temp)))
             validate_export(built)

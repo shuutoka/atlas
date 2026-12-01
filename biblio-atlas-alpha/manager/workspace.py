@@ -1,4 +1,4 @@
-"""Manager 2. Organization, normalized geography, transactional editing and history."""
+"""Manager workspace, transactional editing and history."""
 
 import base64
 import contextlib
@@ -16,9 +16,10 @@ from pathlib import Path
 
 import atlas as A
 import project as P
-import geography as G
+import structure as S
 
 SLOTS = ["continent", "country", "region", "subregion"]
+LEGACY_FIELDS = set(SLOTS) | set(S.FAMILIES[1:])
 MULTI = A.ARRAYS
 TRACKED = [
     "element",
@@ -37,7 +38,7 @@ LABELS = {
     "delete": "Mettre à la corbeille",
     "restore": "Restaurer",
     "folder": "Organiser les dossiers",
-    "locality": "Gérer les localités",
+    "variable": "Gérer les variables",
     "vocabulary": "Gérer les catégories",
     "duplicate": "Dupliquer",
     "import": "Importer",
@@ -103,10 +104,10 @@ def audit(c, tables):
 
 def migrate(c):
     version = c.execute("PRAGMA user_version").fetchone()[0]
-    if version > 3:
+    if version > 4:
         raise ValueError("Base créée par une version plus récente du Manager.")
     if version >= 2:
-        return G.migrate(c)
+        return S.migrate(c)
     full_backup(c, "avant-migration-v2")
     c.execute("BEGIN IMMEDIATE")
     try:
@@ -149,7 +150,7 @@ def migrate(c):
         c.rollback()
         raise
 
-    G.migrate(c)
+    S.migrate(c)
 
 
 def descendants(c, table, key):
@@ -253,29 +254,6 @@ def sync_locations(c, ident, data):
         parent = key
 
 
-def set_locations(c, ident, links):
-    c.execute("DELETE FROM location_link WHERE element_id=?", (ident,))
-    patch = dict.fromkeys(SLOTS, "")
-    used = set()
-    for link in links:
-        l = require(c, "locality", link["id"])
-        slot = link.get("slot", "extra")
-        if slot not in SLOTS + ["extra"]:
-            raise ValueError("Association géographique invalide.")
-        if slot != "extra" and slot in used:
-            raise ValueError("Une seule localité par champ géographique.")
-        if (slot, l["id"]) in used:
-            continue
-        used.add((slot, l["id"]))
-        if slot != "extra":
-            used.add(slot)
-            patch[slot] = l["name"]
-        c.execute(
-            "INSERT INTO location_link VALUES(?,?,?,?)", (uid(), ident, l["id"], slot)
-        )
-    A.save(c, A.ident(ident), patch)
-
-
 def hierarchy(c, table, key, parent):
     if parent:
         r = require(c, table, parent)
@@ -285,15 +263,11 @@ def hierarchy(c, table, key, parent):
             raise ValueError("Ce déplacement créerait un cycle.")
 
 
-def update(c, key, patch, version=None, folder="keep", links=None, parent="keep"):
+def update(c, key, patch, version=None, folder="keep", parent="keep"):
     if require(c, "element", A.num(key))["deleted"]:
         raise ValueError("Restaurez la fiche avant de la modifier.")
-    A.save(c, key, patch, version)
+    A.save(c, key, {k: v for k, v in patch.items() if k not in LEGACY_FIELDS}, version)
     ident = A.num(key)
-    if links is not None:
-        set_locations(c, ident, links)
-    elif set(patch) & set(SLOTS):
-        sync_locations(c, ident, A.get(c, key))
     if folder != "keep":
         if folder and require(c, "folder", folder)["deleted"]:
             raise ValueError("Dossier supprimé.")
@@ -325,15 +299,8 @@ def detail(c, key):
         "SELECT payload FROM legacy WHERE element_id=?", (row["id"],)
     ).fetchone()
     r["legacy"] = json.loads(legacy[0]) if legacy else None
-    r["locations"] = [
-        dict(x)
-        for x in c.execute(
-            "SELECT x.locality_id id,x.slot,l.name,l.kind FROM location_link x JOIN locality l ON x.locality_id=l.id WHERE x.element_id=?",
-            (row["id"],),
-        )
-    ]
-    r["inherit"] = G.inherited(c, row["id"])
-    r["geography"] = G.path_for(c, row["folder_id"])
+    r["variables"] = [x[0] for x in c.execute(
+        "SELECT variable_id FROM variable_link WHERE element_id=?", (row["id"],))]
     r["children"] = [
         {"id": A.ident(x[0]), "name": x[1]}
         for x in c.execute(
@@ -352,7 +319,7 @@ DIAGNOSTICS = {
     "identiques": """EXISTS(SELECT 1 FROM element d WHERE d.id<>e.id AND d.deleted IS NULL
  AND json_extract(d.payload,'$.lat')=json_extract(e.payload,'$.lat') AND json_extract(d.payload,'$.lon')=json_extract(e.payload,'$.lon'))""",
     "doublons": """trim(json_extract(e.payload,'$.name'))<>'' AND EXISTS(SELECT 1 FROM element d WHERE d.id<>e.id AND d.deleted IS NULL AND json_extract(d.payload,'$.name') COLLATE NOCASE=json_extract(e.payload,'$.name') COLLATE NOCASE)""",
-    "localites": "NOT EXISTS(SELECT 1 FROM location_link x WHERE x.element_id=e.id)",
+    "localites": "NOT EXISTS(SELECT 1 FROM variable_link x JOIN variable v ON v.id=x.variable_id WHERE x.element_id=e.id AND v.family='geography')",
     "inconnus": "json_extract(e.payload,'$.status')='Inconnu'",
     "incomplets": "json_extract(e.payload,'$.incomplete')=1",
     "a_verifier": "json_extract(e.payload,'$.review')=1",
@@ -366,8 +333,6 @@ TABLE_FIELDS = [
     "lat",
     "lon",
     "altitude",
-    "country",
-    "region",
     "status",
     "kind",
     "published",
@@ -404,7 +369,7 @@ def where(c, a):
                 params.append(A.num(a["q"].upper()))
             else:
                 clauses.append(
-                    "(e.id IN (SELECT rowid FROM element_fts WHERE element_fts MATCH ?) OR EXISTS(SELECT 1 FROM location_link x JOIN locality l ON l.id=x.locality_id WHERE x.element_id=e.id AND l.name LIKE ?))"
+                    "(e.id IN (SELECT rowid FROM element_fts WHERE element_fts MATCH ?) OR EXISTS(SELECT 1 FROM variable_link x JOIN variable v ON v.id=x.variable_id WHERE x.element_id=e.id AND v.name LIKE ?))"
                 )
                 params.append(" AND ".join('"' + t + '"*' for t in tokens))
                 params.append("%" + a["q"] + "%")
@@ -415,11 +380,9 @@ def where(c, a):
         ids = missing_images(c)
         clauses.append("e.id IN (SELECT value FROM json_each(?))")
         params.append(A.dump(ids))
-    if a.get("locality"):
-        clauses.append(
-            "EXISTS(SELECT 1 FROM location_link x WHERE x.element_id=e.id AND x.locality_id=?)"
-        )
-        params.append(a["locality"])
+    if a.get("variable"):
+        clauses.append("EXISTS(SELECT 1 FROM variable_link x WHERE x.element_id=e.id AND x.variable_id=?)")
+        params.append(a["variable"])
     return " AND ".join(clauses), params
 
 
@@ -496,10 +459,10 @@ def batch_changes(c, a):
     for key in ids:
         original = detail(c, key)
         patch = dict(a.get("patch", {}))
-        if not set(patch) <= set(A.empty()):
+        if not set(patch) <= set(A.empty()) - LEGACY_FIELDS:
             raise ValueError("Champ invalide.")
         for field, operation in a.get("arrays", {}).items():
-            if field not in MULTI:
+            if field not in set(MULTI) - LEGACY_FIELDS:
                 raise ValueError("Champ multiple invalide.")
             values = operation["values"]
             if not isinstance(values, list) or any(
@@ -518,7 +481,7 @@ def batch_changes(c, a):
         if a.get("replace"):
             rep = a["replace"]
             field = rep["field"]
-            if field not in A.TEXT + MULTI or not rep["find"]:
+            if field not in set(A.TEXT + MULTI) - LEGACY_FIELDS or not rep["find"]:
                 raise ValueError("Rechercher/remplacer invalide.")
             old = original[field]
             patch[field] = (
@@ -537,33 +500,7 @@ def batch_changes(c, a):
                 "before": original["folder_id"],
                 "after": a["folder"],
             }
-        if a.get("locations") is not None:
-            changes["locations"] = {
-                "before": original["locations"],
-                "after": a["locations"],
-            }
-        if a.get("extra_locations") is not None:
-            links = bulk_locations(original, a["extra_locations"])
-            if {(x["id"], x["slot"]) for x in links} != {
-                (x["id"], x["slot"]) for x in original["locations"]
-            }:
-                changes["locations"] = {"before": original["locations"], "after": links}
         yield key, patch, changes
-
-
-def bulk_locations(original, operation):
-    existing = [x["id"] for x in original["locations"] if x["slot"] == "extra"]
-    values = operation["ids"]
-    mode = operation["mode"]
-    if mode == "add":
-        values = list(dict.fromkeys(existing + values))
-    elif mode == "remove":
-        values = [v for v in existing if v not in values]
-    elif mode != "replace":
-        raise ValueError("Mode de lot invalide.")
-    return [x for x in original["locations"] if x["slot"] != "extra"] + [
-        {"id": v, "slot": "extra"} for v in values
-    ]
 
 
 def preview(c, a):
@@ -581,7 +518,7 @@ def info(c):
     folders = [
         dict(x)
         for x in c.execute(
-            "SELECT f.*,coalesce(b.kind,'free') kind,b.locality_id FROM folder f LEFT JOIN folder_geo b ON b.id=f.id ORDER BY name COLLATE NOCASE"
+            "SELECT * FROM folder ORDER BY display_order,rowid"
         )
     ]
     counts = {
@@ -604,15 +541,13 @@ def info(c):
             parent = byid[parent]["parent"]
     return {
         "folders": folders,
-        "localities": [
-            dict(r) for r in c.execute("SELECT * FROM locality ORDER BY name")
-        ],
+        "variables": S.terms(c),
         "vocabulary": [
             dict(r)
             for r in c.execute("SELECT * FROM vocabulary ORDER BY category,name")
         ],
         "revision": revision(c),
-        "version": "2.0.0-alpha.2",
+        "version": "3.0.0-alpha.1",
         "root": str(A.ROOT),
         "undo": bool(
             c.execute(
@@ -639,17 +574,8 @@ def duplicate(c, key, folder="keep", parent="keep"):
         "UPDATE element SET folder_id=? WHERE id=?",
         (row["folder_id"] if folder == "keep" else folder, A.num(new)),
     )
-    for link in c.execute(
-        "SELECT * FROM location_link WHERE element_id=?", (row["id"],)
-    ).fetchall():
-        c.execute(
-            "INSERT INTO location_link VALUES(?,?,?,?)",
-            (uid(), A.num(new), link["locality_id"], link["slot"]),
-        )
-    c.execute(
-        "INSERT INTO inheritance SELECT ?,slots FROM inheritance WHERE id=?",
-        (A.num(new), row["id"]),
-    )
+    for variable, in c.execute("SELECT variable_id FROM variable_link WHERE element_id=?", (row["id"],)).fetchall():
+        S.link(c, A.num(new), variable)
     return new
 
 
@@ -688,7 +614,7 @@ def folder_action(c, a):
             raise ValueError("Dossier supprimé.")
         key = uid()
         c.execute(
-            "INSERT INTO folder(id,parent,name,defaults) VALUES(?,?,?,?)",
+            "INSERT INTO folder(id,parent,name,defaults,display_order) VALUES(?,?,?,?,(SELECT coalesce(max(display_order),0)+1 FROM folder))",
             (
                 key,
                 parent,
@@ -699,9 +625,21 @@ def folder_action(c, a):
         return key
     row = require(c, "folder", key)
     nodes = descendants(c, "folder", key)
-    if action in ["rename", "move", "properties"]:
+    if action in ("up", "down"):
+        siblings = c.execute(
+            "SELECT id,display_order FROM folder WHERE parent IS ? AND deleted IS NULL ORDER BY display_order,rowid",
+            (row["parent"],),
+        ).fetchall()
+        index = next(i for i, sibling in enumerate(siblings) if sibling["id"] == key)
+        other = index + (-1 if action == "up" else 1)
+        if 0 <= other < len(siblings):
+            c.execute("UPDATE folder SET display_order=? WHERE id=?", (siblings[other][1], key))
+            c.execute("UPDATE folder SET display_order=? WHERE id=?", (row["display_order"], siblings[other][0]))
+    elif action in ["rename", "move", "properties"]:
         parent = a.get("parent", row["parent"])
         hierarchy(c, "folder", key, parent)
+        if parent and require(c, "folder", parent)["deleted"]:
+            raise ValueError("Dossier supprimé.")
         c.execute(
             "UPDATE folder SET name=?,parent=?,defaults=? WHERE id=?",
             (
@@ -743,12 +681,16 @@ def folder_action(c, a):
     elif action in ("merge", "unpack"):
         target = a.get("target")
         hierarchy(c, "folder", key, target)
+        if target and require(c, "folder", target)["deleted"]:
+            raise ValueError("Dossier supprimé.")
         c.execute("UPDATE element SET folder_id=? WHERE folder_id=?", (target, key))
         c.execute("UPDATE folder SET parent=? WHERE parent=?", (target, key))
         c.execute("UPDATE folder SET deleted=? WHERE id=?", (uid(), key))
     elif action == "duplicate":
         target = a.get("parent", row["parent"])
         hierarchy(c, "folder", key, target)
+        if target and require(c, "folder", target)["deleted"]:
+            raise ValueError("Dossier supprimé.")
         mapping = {}
         pending = list(nodes)
         while pending:
@@ -759,7 +701,7 @@ def folder_action(c, a):
                 new = uid()
                 mapping[old] = new
                 c.execute(
-                    "INSERT INTO folder(id,parent,name,defaults) VALUES(?,?,?,?)",
+                    "INSERT INTO folder(id,parent,name,defaults,display_order) VALUES(?,?,?,?,(SELECT coalesce(max(display_order),0)+1 FROM folder))",
                     (
                         new,
                         target if old == key else mapping[r["parent"]],
@@ -767,11 +709,6 @@ def folder_action(c, a):
                         r["defaults"],
                     ),
                 )
-                kind = c.execute(
-                    "SELECT kind FROM folder_geo WHERE id=?", (old,)
-                ).fetchone()
-                if kind:
-                    G.binding(c, new, kind[0])
                 pending.remove(old)
         ids = [
             A.ident(r[0])
@@ -792,66 +729,6 @@ def folder_action(c, a):
         return mapping[key]
     else:
         raise ValueError("Action de dossier inconnue.")
-    return key
-
-
-def locality_action(c, a):
-    action = a["action"]
-    key = a.get("id")
-    if "name" in a and not a["name"].strip():
-        raise ValueError("Nom requis.")
-    if action == "create":
-        if a.get("parent"):
-            require(c, "locality", a["parent"])
-        key = uid()
-        c.execute(
-            "INSERT INTO locality VALUES(?,?,?,?)",
-            (key, a.get("parent"), a["name"].strip(), a.get("kind", "other")),
-        )
-        return key
-    row = require(c, "locality", key)
-    if action in ["rename", "move"]:
-        parent = a.get("parent", row["parent"])
-        hierarchy(c, "locality", key, parent)
-        name = a.get("name", row["name"]).strip()
-        c.execute("UPDATE locality SET parent=?,name=? WHERE id=?", (parent, name, key))
-        for x in c.execute(
-            "SELECT * FROM location_link WHERE locality_id=?", (key,)
-        ).fetchall():
-            if x["slot"] in SLOTS:
-                A.save(c, A.ident(x["element_id"]), {x["slot"]: name})
-    elif action in ["merge", "delete"]:
-        target = a.get("target")
-        if action == "merge" and not target:
-            raise ValueError("Destination requise.")
-        if target:
-            hierarchy(c, "locality", key, target)
-        for x in c.execute(
-            "SELECT * FROM location_link WHERE locality_id=?", (key,)
-        ).fetchall():
-            if target:
-                c.execute(
-                    "INSERT OR IGNORE INTO location_link VALUES(?,?,?,?)",
-                    (uid(), x["element_id"], target, x["slot"]),
-                )
-            if x["slot"] in SLOTS:
-                A.save(
-                    c,
-                    A.ident(x["element_id"]),
-                    {
-                        x["slot"]: require(c, "locality", target)["name"]
-                        if target
-                        else ""
-                    },
-                )
-        c.execute("DELETE FROM location_link WHERE locality_id=?", (key,))
-        c.execute(
-            "UPDATE locality SET parent=? WHERE parent=?",
-            (target or row["parent"], key),
-        )
-        c.execute("DELETE FROM locality WHERE id=?", (key,))
-    else:
-        raise ValueError("Action géographique inconnue.")
     return key
 
 
@@ -984,6 +861,16 @@ def dispatch(c, a, legacy_dispatch):
         return query(c, a)
     if cmd == "ids":
         return query(c, a, True)
+    if cmd == "variable_usage":
+        return [dict(id=A.ident(row[0]), name=row[1], deleted=row[2])
+                for row in c.execute("""
+                  SELECT e.id,json_extract(e.payload,'$.name'),e.deleted
+                  FROM variable_link x JOIN element e ON e.id=x.element_id
+                  WHERE x.variable_id=? ORDER BY 2 COLLATE NOCASE,e.id
+                """, (a["id"],))]
+    if cmd == "migration_review":
+        return [dict(id=A.ident(row[0]), type=row[1], name=row[2])
+                for row in c.execute("SELECT element_id,kind,value FROM migration_review ORDER BY element_id,kind")]
     if cmd == "detail":
         return detail(c, a["id"])
     if cmd == "preview":
@@ -1067,7 +954,6 @@ def dispatch(c, a, legacy_dispatch):
     ).lastrowid
     c.execute("UPDATE workspace_meta SET action_id=?", (action,))
     result = mutate(c, a)
-    G.after(c, a, result, action)
     c.execute("UPDATE workspace_meta SET action_id=NULL,revision=revision+1")
     if cmd == "purge":
         c.execute("DELETE FROM history")
@@ -1077,6 +963,7 @@ def dispatch(c, a, legacy_dispatch):
 def import_data(c, a, raw):
     before = c.execute("SELECT max(id) FROM element").fetchone()[0] or 0
     name = a.get("name", "import.kml")
+    is_kml = name.lower().endswith(".kml")
     report = (
         A.import_table(c, raw, name)
         if name.lower().endswith((".json", ".geojson", ".csv"))
@@ -1085,16 +972,29 @@ def import_data(c, a, raw):
     if report.get("alreadyImported"):
         return report
     digest = __import__("hashlib").sha256(raw).hexdigest()
-    if name.lower().endswith(".kml"):
+    if is_kml:
         recover_folders(c, digest, a.get("folder"))
     else:
         c.execute(
             "UPDATE element SET folder_id=? WHERE id>?", (a.get("folder"), before)
         )
-    for r in c.execute(
-        "SELECT id,payload FROM element WHERE id>?", (before,)
-    ).fetchall():
-        sync_locations(c, r["id"], json.loads(r["payload"]))
+    for ident, payload in c.execute("SELECT id,payload FROM element WHERE id>?", (before,)):
+        data = json.loads(payload)
+        for family in S.FAMILIES[1:]:
+            for name in data[family]:
+                if name.strip():
+                    S.link(c, ident, S.term(c, family, "", name))
+        for kind in SLOTS:
+            value = data.get(kind, "").strip()
+            if not value:
+                continue
+            if value.casefold().endswith(("à préciser", "à définir")) or value.casefold() == "inconnu":
+                continue
+            if not is_kml:
+                S.link(c, ident, S.term(c, "geography", "region" if kind == "subregion" else kind, value))
+            else:
+                c.execute("INSERT INTO migration_review(element_id,kind,value) VALUES(?,?,?)", (ident, kind, value))
+    c.execute("UPDATE folder SET display_order=rowid+(SELECT coalesce(max(display_order),0) FROM folder) WHERE display_order=0")
     return report
 
 
@@ -1102,31 +1002,29 @@ def mutate(c, a):
     cmd = a["cmd"]
     if cmd == "folder":
         return folder_action(c, a)
-    if cmd == "locality":
-        return G.edit_locality(c, a)
+    if cmd == "variable":
+        return S.operate(c, a)
     if cmd == "vocabulary":
         return vocabulary_action(c, a)
     if cmd == "import":
         return import_data(c, a, base64.b64decode(a["raw"], validate=True))
     if cmd == "create":
-        defaults = {}
         if a.get("folder"):
             f = require(c, "folder", a["folder"])
             if f["deleted"]:
                 raise ValueError("Dossier supprimé.")
-            defaults = json.loads(f["defaults"])
+
         data = dict(
             A.empty(),
             **{
                 k: v
-                for k, v in (defaults | a.get("data", {})).items()
-                if k in A.empty()
+                for k, v in a.get("data", {}).items()
+                if k in A.empty() and k not in LEGACY_FIELDS
             },
         )
         key = A.insert(c, data, a.get("parent"))
-        update(c, key, {}, folder=a.get("folder"), links=a.get("locations"))
-        if a.get("locations") is None:
-            sync_locations(c, A.num(key), data)
+        update(c, key, {}, folder=a.get("folder"))
+        S.assign(c, A.num(key), a.get("variables", []))
         return key
     if cmd == "save":
         update(
@@ -1135,9 +1033,10 @@ def mutate(c, a):
             a["data"],
             a.get("updated"),
             a.get("folder", "keep"),
-            a.get("locations"),
             a.get("parent", "keep"),
         )
+        if "variables" in a:
+            S.assign(c, A.num(a["id"]), a["variables"])
         return a["id"]
     if cmd == "duplicate":
         return copy_elements(c, selection(c, a) or [a["id"]], a.get("folder", "keep"))
@@ -1145,19 +1044,7 @@ def mutate(c, a):
         count = 0
         for key, patch, changes in batch_changes(c, a):
             if changes:
-                update(
-                    c,
-                    key,
-                    patch,
-                    folder=a.get("folder", "keep"),
-                    links=a.get("locations"),
-                )
-                if a.get("extra_locations") is not None:
-                    set_locations(
-                        c,
-                        A.num(key),
-                        bulk_locations(detail(c, key), a["extra_locations"]),
-                    )
+                update(c, key, patch, folder=a.get("folder", "keep"))
                 count += 1
         return count
     if cmd == "delete":
@@ -1198,6 +1085,7 @@ def mutate(c, a):
                 (A.dump(A.empty()), A.clock(), r["id"]),
             )
             c.execute("DELETE FROM location_link WHERE element_id=?", (r["id"],))
+            c.execute("DELETE FROM variable_link WHERE element_id=?", (r["id"],))
             c.execute("UPDATE element SET deleted='purged' WHERE id=?", (r["id"],))
         return len(a["ids"])
     if cmd == "paste":
@@ -1231,7 +1119,7 @@ def restore_backup(c, a):
         with contextlib.closing(sqlite3.connect(Path(tmp) / "atlas.sqlite")) as source:
             if source.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                 raise ValueError("Archive endommagée.")
-            if source.execute("PRAGMA user_version").fetchone()[0] not in [1, 2, 3]:
+            if source.execute("PRAGMA user_version").fetchone()[0] not in [1, 2, 3, 4]:
                 raise ValueError("Version incompatible.")
             if source.execute("PRAGMA foreign_key_check").fetchall():
                 raise ValueError("Relations invalides dans cette archive.")

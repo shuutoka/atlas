@@ -1,3 +1,4 @@
+import { families, types, matchesVariables, catalogTree } from "./catalog.js";
 import { RenderLab } from "./render-lab.js";
 const $ = (s) => document.querySelector(s),
   el = (tag, txt = "") =>
@@ -10,7 +11,8 @@ const $ = (s) => document.querySelector(s),
   };
 const cfg = window.ATLAS_SETTINGS,
   slug = new URLSearchParams(location.search).get("atlas") || "volcans";
-let geography = {};
+let catalog;
+let variables;
 let schema,
   project,
   base,
@@ -54,7 +56,8 @@ function filterValue(r, k) {
     : r[k];
 }
 function buildFilters() {
-  for (const [k, title] of Object.entries(schema.filters)) {
+  for (const k of ["status", "incomplete", "period"]) {
+    const title = schema.filters[k];
     const l = el("label", title),
       s = el("select");
     s.dataset.key = k;
@@ -66,6 +69,44 @@ function buildFilters() {
     s.onchange = filter;
     l.append(s);
     $("#filters").append(l);
+  }
+  for (const [family, title] of Object.entries(families)) {
+    const terms = catalog.variables.filter((v) => v.family === family);
+    if (!terms.length) continue;
+    const group = el("details");
+    group.dataset.family = family;
+    const summary = el("summary", title);
+    group.append(summary);
+    const search = el("input");
+    search.type = "search";
+    search.placeholder = "Rechercher une variable…";
+    search.setAttribute("aria-label", "Rechercher dans " + title);
+    group.append(search);
+    for (const [kind, type] of family === "geography" ? Object.entries(types) : [["", ""]]) {
+      const values = terms.filter((v) => v.kind === kind);
+      if (!values.length) continue;
+      const section = el("div");
+      if (type) section.append(el("small", type));
+      for (const v of values.sort((a, b) => a.name.localeCompare(b.name, "fr"))) {
+        const input = el("input");
+        input.type = "checkbox";
+        input.value = v.id;
+        const label = el("label", v.name);
+        label.prepend(input);
+        input.onchange = () => {
+          const count = group.querySelectorAll("input:checked").length;
+          summary.textContent = count ? title + " (" + count + ")" : title;
+          filter();
+        };
+        section.append(label);
+      }
+      group.append(section);
+    }
+    search.oninput = () => {
+      for (const label of group.querySelectorAll("label"))
+        label.hidden = !norm(label.textContent).includes(norm(search.value));
+    };
+    $("#filters").append(group);
   }
   for (const [s, c] of Object.entries(schema.colors)) {
     const wrap = el("span", s),
@@ -90,9 +131,13 @@ function filter() {
     filters = [...document.querySelectorAll("#filters select")].filter(
       (s) => s.value,
     );
+  const selections = [...document.querySelectorAll("#filters details[data-family]")]
+    .map((group) => [...group.querySelectorAll("input:checked")].map((input) => input.value))
+    .filter((group) => group.length);
   matches = rows.filter(
     (r) =>
       words.every((w) => r.search.includes(w)) &&
+      matchesVariables(catalog.ficheVariables[r.id] ?? [], selections) &&
       filters.every((s) =>
         [filterValue(r, s.dataset.key)].flat().includes(s.value),
       ),
@@ -114,36 +159,25 @@ function renderList() {
   const host = $("#results");
   host.replaceChildren();
   $("#total").textContent = matches.length + " éléments principaux";
-  const groups = new Map();
-  for (const r of matches.slice(0, visibleLimit)) {
-    const levels = geography[r.id] ?? [
-      r.continent || "Continent à préciser",
-      r.country || "Pays à préciser",
-      r.region,
-      r.subregion,
-    ].filter(Boolean).map(name=>({name,id:name}));
-    let owner = host;
-    const path = [];
-    for (const part of levels) {
-      path.push(part.id);
-      const key = JSON.stringify(path);
-      if (!groups.has(key)) {
-        const group = el("details");
-        group.open =
-          Boolean($("#q").value) || matches.length <= 30 || levels.length === 1;
-        group.append(el("summary", part.name));
-        owner.append(group);
-        groups.set(key, group);
-      }
-      owner = groups.get(key);
+  const root = catalogTree(catalog, matches.slice(0, visibleLimit));
+  const render = (node, owner) => {
+    for (const folder of node.folders) {
+      const group = el("details");
+      group.dataset.folder = folder.id;
+      group.open = Boolean($("#q").value) || matches.length <= 30;
+      group.append(el("summary", folder.name));
+      render(folder, group);
+      owner.append(group);
     }
-    const b = button(label(r), () => openCard(r.id, true));
-    b.className = "result";
-    b.append(
-      el("small", r.id + " · " + (r.incomplete ? "À compléter" : r.status)),
-    );
-    owner.append(b);
-  }
+    for (const r of node.records) {
+      const b = button(label(r), () => openCard(r.id, true));
+      b.className = "result";
+      b.dataset.record = r.id;
+      b.append(el("small", r.id + " · " + (r.incomplete ? "À compléter" : r.status)));
+      owner.append(b);
+    }
+  };
+  render(root, host);
   if (matches.length > visibleLimit)
     host.append(
       button("Afficher les suivants", () => {
@@ -159,6 +193,13 @@ $("#reset").onclick = () => {
   $("#q").value = "";
   $("#filters select")?.blur();
   document.querySelectorAll("#filters select").forEach((s) => (s.value = ""));
+  for (const input of document.querySelectorAll("#filters input:checked")) input.checked = false;
+  for (const group of document.querySelectorAll("#filters details[data-family]")) {
+    group.querySelector("summary").textContent = families[group.dataset.family];
+    const search = group.querySelector("input[type=search]");
+    search.value = "";
+    search.oninput();
+  }
   filter();
 };
 const lookup = new Map();
@@ -263,6 +304,7 @@ async function openCard(id, fly, ancestor = null) {
     );
   const dl = el("dl");
   for (const [k, title] of Object.entries(schema.labels)) {
+    if (["country", "region", "subregion", "morphology", "style", "context"].includes(k)) continue;
     let v = r[k];
     if (Array.isArray(v)) v = v.join(", ");
     dl.append(
@@ -274,6 +316,11 @@ async function openCard(id, fly, ancestor = null) {
           : String(v) + (k === "altitude" ? " m" : ""),
       ),
     );
+  }
+  const tags = (catalog.ficheVariables[r.id] ?? []).map((key) => variables.get(key));
+  for (const [family, name] of Object.entries(families)) {
+    const values = tags.filter((v) => v.family === family).map((v) => v.name);
+    if (values.length) dl.append(el("dt", name), el("dd", values.join(" · ")));
   }
   dl.append(
     el("dt", "Coordonnées"),
@@ -438,36 +485,23 @@ try {
   base = "data/" + encodeURIComponent(slug);
   $("#title").textContent = project.name;
   rows = await json(base + "/index.json");
-  const paths=await fetch(base+"/geography.json");
-  if(paths.ok)geography=await paths.json();
-  rows.sort(
-    (a, b) =>
-      [a.continent, a.country, a.region, a.subregion]
-        .join("/")
-        .localeCompare(
-          [b.continent, b.country, b.region, b.subregion].join("/"),
-          "fr",
-        ) || byName(a, b),
-  );
+  catalog = await json(base + "/structure.json");
+  if (catalog.version !== 1) throw Error("Version de catalogue incompatible.");
+  variables = new Map(catalog.variables.map((v) => [v.id, v]));
+  const folders = new Map(catalog.folders.map((folder) => [folder.id, folder]));
+  rows.sort(byName);
   for (const r of rows) {
     lookup.set(r.id, r);
-    r.search = norm(
-      [
-        r.id,
-        ...(geography[r.id]||[]).map(x=>x.name),
-        r.name,
-        r.country,
-        r.region,
-        r.subregion,
-        r.kind,
-        r.status,
-        ...r.aliases,
-        ...r.morphology,
-        ...r.style,
-        ...r.context,
-        ...r.tags,
-      ].join(" "),
-    );
+    const path = [];
+    let folder = folders.get(catalog.ficheFolders[r.id]);
+    while (folder) {
+      path.push(folder.name);
+      folder = folders.get(folder.parent);
+    }
+    r.search = norm([
+      r.id, r.name, r.kind, r.status, ...r.aliases, ...path,
+      ...(catalog.ficheVariables[r.id] ?? []).map((id) => variables.get(id).name),
+    ].join(" "));
   }
   buildFilters();
   filter();
